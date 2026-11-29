@@ -15,6 +15,7 @@ import { pgiMarketingHeld } from "../lib/pgiMarketingHold";
 import { loadAttachments, type FlowAttachment } from "../services/flows/flowAttachments";
 import { createTask } from "./marketingWorker";
 import { addRunningAudiences } from "../services/flows/flowAudience"; // BI_SERVER_FLOWS_AUTO_ADD_v1
+import { intakeUrl, syncRegister } from "../services/pgiRegister/register"; // BI_SERVER_PGI_REGISTER_v1
 import { recordReply } from "../services/engagement/engagement"; // BI_SERVER_ENGAGEMENT_v1
 
 type Db = Pick<Pool, "query"> | Pick<PoolClient, "query">;
@@ -314,6 +315,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
       first_name: greetingName(row.first_name, full, row.organization_name), // BI_SERVER_PERSON_NAMES_v1 - never "Hi Dir." or "Hi (general"
       full_name: full, name: full, company: String(row.organization_name ?? "").trim() || "your firm",
       link: String(row.link_url ?? ""), booking_link: String(row.booking_url ?? ""), email: to,
+      intake_link: intakeUrl(String(row.contact_id)), // BI_SERVER_PGI_REGISTER_v1 - {{intake_link}}: the partner intake, made out to this person
     };
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
     const html = withFooter(mergeFields(String(content.body), merge), fromName);
@@ -432,11 +434,14 @@ export async function runFlowTick(db: Db, deps: FlowDeps, now = new Date(), poll
   const events = await ingestEvents(db);
   const tasks = await createCallTasks(db, deps);
   // BI_SERVER_FLOWS_AUTO_ADD_v1 - new people who match a running flow join it by themselves, every 15 minutes.
-  const joined = pollReplies && now.getTime() - lastAudienceAdd >= AUDIENCE_ADD_MS ? await addRunningAudiences(db) : 0;
-  if (pollReplies && now.getTime() - lastAudienceAdd >= AUDIENCE_ADD_MS) lastAudienceAdd = now.getTime();
+  const audienceDue = pollReplies && now.getTime() - lastAudienceAdd >= AUDIENCE_ADD_MS;
+  const joined = audienceDue ? await addRunningAudiences(db) : 0;
+  // BI_SERVER_PGI_REGISTER_v1 - firms that really engaged go on the PGI register (their date is frozen then).
+  const registered = audienceDue ? await syncRegister(db as any).catch((err) => { logger.warn({ err: (err as Error)?.message }, "flow.worker.register_failed"); return 0; }) : 0;
+  if (audienceDue) lastAudienceAdd = now.getTime();
   const started = await startNewPeople(db, now);
   const sends = await sendDue(db, deps, now);
-  return { replied, ...events, tasks, joined, started, ...sends };
+  return { replied, ...events, tasks, joined, registered, started, ...sends };
 }
 
 const AUDIENCE_ADD_MS = 15 * 60_000; // BI_SERVER_FLOWS_TAGS_ARE_ENOUGH_v1 - every 15 minutes (was hourly)

@@ -1,0 +1,200 @@
+// BI_SERVER_PGI_REGISTER_v1 (Todd 2026-11-29) - the register of banks and lenders Boreal Risk Management introduced,
+// with the evidence for each, for PGI America (Craig) to see on a read-only page; and the partner intake on boreal.insure.
+//
+// A lender or bank firm goes on the register the first time one of its people really engages: a real click (bank
+// scanner clicks are already dropped), a reply, a booked call, a meeting, a demo, or opening or sending the intake.
+// Being emailed alone does not register a firm. The register date is frozen when the firm goes on.
+// Brokers are left off until Todd settles the broker arrangement with Craig.
+import crypto from "node:crypto";
+
+export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
+
+const LENDER_TAG_SQL = (alias: string) =>
+  `EXISTS (SELECT 1 FROM unnest(coalesce(${alias}.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'lender%' OR lower(btrim(t)) LIKE 'bank%')`;
+
+/** Put every lender or bank firm with a first real engagement on the register (firms already on it keep their date). */
+export async function syncRegister(db: Db): Promise<number> {
+  const r = await db.query(
+    `INSERT INTO bi_pgi_register (company_id, registered_at, registered_reason)
+     SELECT DISTINCT ON (s.company_id) s.company_id, s.at, s.reason
+       FROM (
+         SELECT c.company_id, x.at, x.reason
+           FROM bi_engagement e
+           JOIN bi_contacts c ON c.id = e.contact_id
+           CROSS JOIN LATERAL (VALUES (e.clicked_at, 'clicked a link'), (e.replied_at, 'replied'), (e.booked_at, 'booked a call'),
+                                      (e.met_at, 'met with us'), (e.demo_at, 'had a demo')) AS x(at, reason)
+          WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
+         UNION ALL
+         SELECT coalesce(i.company_id, c.company_id), coalesce(i.opened_at, i.submitted_at),
+                CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END
+           FROM bi_partner_intakes i
+           LEFT JOIN bi_contacts c ON c.id = i.contact_id
+          WHERE coalesce(i.company_id, c.company_id) IS NOT NULL AND coalesce(i.opened_at, i.submitted_at) IS NOT NULL
+       ) s
+       JOIN bi_companies co ON co.id = s.company_id
+      ORDER BY s.company_id, s.at
+     ON CONFLICT (company_id) DO NOTHING`,
+  );
+  return r.rowCount ?? 0;
+}
+
+export type RegisterPerson = {
+  name: string | null; title: string | null; email: string | null;
+  emailed: string | null; opened: string | null; clicked: string | null; replied: string | null;
+  call: string | null; demo: string | null; intake_opened: string | null; intake_sent: string | null;
+};
+export type RegisterRow = {
+  company_id: string; company: string; website: string | null; city: string | null; region: string | null; country: string | null;
+  registered_at: string; registered_reason: string; listed_at: string;
+  first_emailed: string | null; first_opened: string | null; first_clicked: string | null; first_replied: string | null;
+  first_call: string | null; first_demo: string | null; intake_opened: string | null; intake_sent: string | null;
+  existing_agreement: boolean | null; existing_agreement_with: string | null;
+  stage: string; people: RegisterPerson[];
+};
+
+const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
+const minIso = (...v: Array<string | null>): string | null => v.filter(Boolean).sort()[0] ?? null;
+
+/** The furthest point the firm has reached, in plain words. */
+export function stageOf(r: Pick<RegisterRow, "intake_sent" | "intake_opened" | "first_demo" | "first_call" | "first_replied" | "first_clicked">): string {
+  if (r.intake_sent) return "Intake sent";
+  if (r.intake_opened) return "Intake opened";
+  if (r.first_demo) return "Demo";
+  if (r.first_call) return "Call or meeting";
+  if (r.first_replied) return "Replied";
+  if (r.first_clicked) return "Clicked";
+  return "Engaged";
+}
+
+/** The register with its evidence, newest first. */
+export async function registerReport(db: Db): Promise<RegisterRow[]> {
+  const firms = await db.query(
+    `SELECT r.company_id::text, coalesce(nullif(co.operating_name, ''), co.legal_name) AS company, co.website, co.city, co.province,
+            co.country, r.registered_at, r.registered_reason, r.listed_at
+       FROM bi_pgi_register r JOIN bi_companies co ON co.id = r.company_id
+      WHERE r.withdrawn_at IS NULL
+      ORDER BY r.registered_at DESC`,
+  );
+  if (!firms.rows.length) return [];
+  const ids = firms.rows.map((f) => f.company_id);
+  const people = await db.query(
+    `SELECT c.company_id::text, c.full_name, c.title, c.email, e.sent_at, e.opened_at, e.clicked_at, e.replied_at,
+            least(e.booked_at, e.met_at) AS call_at, e.demo_at, i.opened_at AS intake_opened, i.submitted_at AS intake_sent
+       FROM bi_contacts c
+       LEFT JOIN bi_engagement e ON e.contact_id = c.id
+       LEFT JOIN bi_partner_intakes i ON i.contact_id = c.id
+      WHERE c.company_id = ANY($1::uuid[])
+        AND (e.contact_id IS NOT NULL OR i.id IS NOT NULL)`,
+    [ids],
+  );
+  const loose = await db.query(
+    `SELECT company_id::text, opened_at, submitted_at, existing_agreement, existing_agreement_with, answers
+       FROM bi_partner_intakes WHERE company_id = ANY($1::uuid[]) ORDER BY submitted_at DESC NULLS LAST`,
+    [ids],
+  );
+  const byFirm = new Map<string, RegisterPerson[]>();
+  for (const p of people.rows) {
+    const list = byFirm.get(p.company_id) ?? [];
+    list.push({
+      name: p.full_name ?? null, title: p.title ?? null, email: p.email ?? null,
+      emailed: iso(p.sent_at), opened: iso(p.opened_at), clicked: iso(p.clicked_at), replied: iso(p.replied_at),
+      call: iso(p.call_at), demo: iso(p.demo_at), intake_opened: iso(p.intake_opened), intake_sent: iso(p.intake_sent),
+    });
+    byFirm.set(p.company_id, list);
+  }
+  return firms.rows.map((f) => {
+    const ps = byFirm.get(f.company_id) ?? [];
+    const intakes = loose.rows.filter((x) => x.company_id === f.company_id);
+    const first = (k: keyof RegisterPerson) => minIso(...ps.map((p) => p[k] as string | null));
+    const row: RegisterRow = {
+      company_id: f.company_id, company: f.company, website: f.website ?? null, city: f.city ?? null, region: f.province ?? null,
+      country: f.country ?? null, registered_at: iso(f.registered_at)!, registered_reason: f.registered_reason, listed_at: iso(f.listed_at)!,
+      first_emailed: first("emailed"), first_opened: first("opened"), first_clicked: first("clicked"), first_replied: first("replied"),
+      first_call: first("call"), first_demo: first("demo"),
+      intake_opened: minIso(first("intake_opened"), ...intakes.map((x) => iso(x.opened_at))),
+      intake_sent: minIso(first("intake_sent"), ...intakes.map((x) => iso(x.submitted_at))),
+      existing_agreement: intakes.find((x) => x.existing_agreement !== null)?.existing_agreement ?? null,
+      existing_agreement_with: intakes.find((x) => x.existing_agreement_with)?.existing_agreement_with ?? null,
+      stage: "", people: ps,
+    };
+    row.stage = stageOf(row);
+    return row;
+  });
+}
+
+// ---- private links for the read-only page ----
+export const hashToken = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
+export function newReportToken(): string { return crypto.randomBytes(24).toString("base64url"); }
+
+/** The link record for a token, if it is live; counts the view. */
+export async function openReportLink(db: Db, token: string): Promise<{ id: string; label: string } | null> {
+  if (!token || token.length < 20 || token.length > 100) return null;
+  const r = await db.query(
+    `UPDATE bi_pgi_report_links SET views = views + 1, last_viewed_at = now()
+      WHERE token_hash = $1 AND revoked_at IS NULL RETURNING id::text, label`,
+    [hashToken(token)],
+  );
+  return r.rows[0] ?? null;
+}
+
+// ---- the partner intake link in each email ----
+const secret = () => process.env.JWT_SECRET || process.env.BI_JWT_SECRET || "dev-only-intake-secret";
+const sign = (contactId: string) => crypto.createHmac("sha256", secret()).update(`intake:${contactId}`).digest("base64url").slice(0, 22);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function intakeToken(contactId: string): string { return `${contactId}.${sign(contactId)}`; }
+export function contactFromIntakeToken(t: string): string | null {
+  const [id, sig] = String(t ?? "").split(".");
+  if (!id || !sig || !UUID.test(id)) return null;
+  const want = sign(id);
+  return sig.length === want.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? id : null;
+}
+export const INTAKE_PAGE = "https://www.boreal.insure/partner-intake";
+export function intakeUrl(contactId: string): string { return `${INTAKE_PAGE}?t=${intakeToken(contactId)}`; }
+
+// ---- the intake answers ----
+const s = (v: unknown, max = 300): string | null => { const t = String(v ?? "").trim().slice(0, max); return t || null; };
+const list = (v: unknown, max = 20): string[] => (Array.isArray(v) ? v.map((x) => s(x, 80)).filter((x): x is string => !!x).slice(0, max) : []);
+const person = (v: any) => (v && typeof v === "object" ? { name: s(v.name, 120), title: s(v.title, 120), email: s(v.email, 200), phone: s(v.phone, 40) } : null);
+
+/** Keep only the fields the form asks for, trimmed. */
+export function cleanAnswers(b: any) {
+  const x = b && typeof b === "object" ? b : {};
+  return {
+    institution: {
+      legal_name: s(x.institution?.legal_name, 200), website: s(x.institution?.website, 200), type: s(x.institution?.type, 60),
+      regulator: s(x.institution?.regulator, 120), regulator_id: s(x.institution?.regulator_id, 60),
+      head_office: s(x.institution?.head_office, 300), regions: s(x.institution?.regions, 500), country: s(x.institution?.country, 2),
+    },
+    lending: {
+      products: list(x.lending?.products), loan_size: s(x.lending?.loan_size, 120),
+      guaranteed_loans_per_year: s(x.lending?.guaranteed_loans_per_year, 60), guarantee_stalls: s(x.lending?.guarantee_stalls, 120),
+    },
+    people: {
+      decision_maker: person(x.people?.decision_maker), signer: person(x.people?.signer), daily: person(x.people?.daily),
+      compliance: person(x.people?.compliance), loan_officers: s(x.people?.loan_officers, 20),
+    },
+    existing: { has_agreement: x.existing?.has_agreement === "yes" ? "yes" : x.existing?.has_agreement === "no" ? "no" : null,
+      with: s(x.existing?.with, 200), since: s(x.existing?.since, 40) },
+    setup: {
+      awareness: list(x.setup?.awareness), loan_system: s(x.setup?.loan_system, 120), connection: s(x.setup?.connection, 40),
+      compliance_review: s(x.setup?.compliance_review, 20), review_time: s(x.setup?.review_time, 60),
+    },
+    submitter: person(x.submitter),
+    attest: x.attest === true, consent: x.consent === true,
+  };
+}
+export type IntakeAnswers = ReturnType<typeof cleanAnswers>;
+
+/** What is missing before the intake can be sent (empty when complete). */
+export function intakeProblems(a: IntakeAnswers): string[] {
+  const p: string[] = [];
+  if (!a.institution.legal_name) p.push("Legal name of the institution");
+  if (!a.institution.type) p.push("Type of institution");
+  if (!a.submitter?.name) p.push("Your name");
+  if (!a.submitter?.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.submitter.email)) p.push("Your email");
+  if (!a.existing.has_agreement) p.push("Whether you already have an agreement for personal guarantee insurance");
+  if (a.existing.has_agreement === "yes" && !a.existing.with) p.push("Who that agreement is with");
+  if (!a.attest) p.push("Confirmation that your answers are accurate");
+  if (!a.consent) p.push("Consent to be registered with PGI America Ltd.");
+  return p;
+}
