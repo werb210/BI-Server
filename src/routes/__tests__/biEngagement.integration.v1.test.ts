@@ -220,4 +220,17 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI engagement tracking (real DB)", 
     expect(st).toEqual([{ full_name: "Bot Bank", stage: "emailed" }, { full_name: "Real Person", stage: "clicked" }]);
     expect(await reclassifyRobotClicks(pool)).toEqual({ checked: 0, removed: 0 });
   });
+
+  // A reply time with microseconds (as Postgres stores it) must still make only one task.
+  it("makes one task per reply even when the reply time has microseconds", async () => {
+    const co = await seedCompany({});
+    const c = await seedContact(co.id, { full_name: "Micro Second", email: "micro@x.test" });
+    await flowWith(c.id, "micro@x.test", { status: "active", first_sent_at: new Date(Date.now() - 86_400_000) });
+    await syncEngagement(pool);
+    await pool.query(`UPDATE bi_engagement SET replied_at = now() - interval '1.234567 seconds', last_reply_at = now() - interval '1.234567 seconds',
+                        follow_up_due_at = now(), follow_up_reason = 'replied', owner_user_id = 'andrew-1' WHERE contact_id = $1`, [c.id]);
+    const make = async () => ({ ok: true });
+    expect(await createFollowUpTasks(pool, make)).toBe(1);
+    expect(await createFollowUpTasks(pool, make)).toBe(0);
+  });
 });
