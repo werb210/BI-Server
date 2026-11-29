@@ -12,6 +12,7 @@ import { hasCapability } from "../platform/capabilities";
 import { redactActivityRows } from "../lib/crmActivityInput";
 import { suppressContacts, suppressCompanies } from "../services/biCrmSuppression"; // BI_SERVER_BLOCK_v820b_CRM_DELETE_SUPPRESSION
 import { SYSTEM_TAGS, parseTagFilter, untaggedSql } from "../services/crmUnify/tags"; // BI_SERVER_v856_CRM_UNIFY
+import { reachFilterSql } from "../services/crm/reachFilter"; // BI_SERVER_CRM_REACH_FILTER_v1
 
 const router = Router();
 const pool = sharedPool /* BI_SERVER_ONE_POOL_v718 */;
@@ -142,6 +143,9 @@ router.get("/crm/contacts", async (req, res) => {
   const marketing = typeof req.query.marketing === "string" ? req.query.marketing.trim().toLowerCase() : "";
   if (marketing === "yes") where.push(CONTACT_MARKETING_SQL);
   else if (marketing === "no") where.push(`NOT ${CONTACT_MARKETING_SQL}`);
+  // BI_SERVER_CRM_REACH_FILTER_v1 (Todd 2026-11-29) - ?reach=email|no_email|phone_only|no_phone|missing_either|neither.
+  const reachSql = reachFilterSql(typeof req.query.reach === "string" ? req.query.reach : "", "c.email", "c.phone_e164");
+  if (reachSql) where.push(reachSql);
   const tagsQueryRaw = typeof req.query.tags === "string" ? req.query.tags : "";
   if (tagsQueryRaw) {
     // BI_SERVER_BLOCK_v349_VIEWBY — multi-select (any-of) plus "__none__" = untagged.
