@@ -1,0 +1,94 @@
+// BI_SERVER_PGI_REGISTER_v1 against a real Postgres: who goes on the register, the read-only link, and the partner intake.
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import express from "express";
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import { pool } from "../../db";
+import { requireAuth } from "../../platform/auth";
+import { pgiRegisterPublicRouter, pgiRegisterStaffRouter } from "../biPgiRegisterRoutes";
+import { resetDb, seedCompany, seedContact } from "../../test-support/integrationDb";
+import { intakeToken } from "../../services/pgiRegister/register";
+
+function makeApp() {
+  const app = express();
+  app.use(express.json());
+  app.use("/api/v1/bi", pgiRegisterPublicRouter);
+  app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter);
+  return app;
+}
+const admin = () => jwt.sign({ staffUserId: "staff-reg", role: "admin", email: "a@example.com" }, process.env.JWT_SECRET as string);
+const tagLender = (id: string) => pool.query(`UPDATE bi_contacts SET tags = ARRAY['lender'] WHERE id = $1`, [id]);
+const answers = (over: Record<string, unknown> = {}) => ({
+  institution: { legal_name: "Prairie Lending", type: "State bank" },
+  existing: { has_agreement: "no" },
+  submitter: { name: "Sam Lee", email: "sam@prairie.test" },
+  attest: true, consent: true, ...over,
+});
+
+describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
+  beforeEach(async () => {
+    await resetDb();
+    await pool.query(`TRUNCATE bi_pgi_register, bi_partner_intakes, bi_pgi_report_links, bi_engagement, bi_engagement_events CASCADE`);
+  });
+  afterAll(async () => {
+    await pool.query(`TRUNCATE bi_pgi_register, bi_partner_intakes, bi_pgi_report_links, bi_engagement, bi_engagement_events CASCADE`);
+    await pool.end();
+  });
+
+  it("registers a lender firm on its first real engagement, not on an email alone, and keeps the first date", async () => {
+    const co = await seedCompany({ legal_name: "Prairie Lending" });
+    const quiet = await seedCompany({ legal_name: "Quiet Bank" });
+    const a = await seedContact(co.id, { full_name: "Sam Lee", email: "sam@prairie.test" });
+    const b = await seedContact(quiet.id, { full_name: "Pat Kim", email: "pat@quiet.test" });
+    await tagLender(a.id); await tagLender(b.id);
+    const sent = new Date(Date.now() - 5 * 86_400_000), click = new Date(Date.now() - 4 * 86_400_000);
+    await pool.query(`INSERT INTO bi_engagement (contact_id, stage, sent_at, opened_at, clicked_at) VALUES ($1, 'clicked', $2, $2, $3), ($4, 'opened', $2, $2, NULL)`,
+      [a.id, sent, click, b.id]);
+    const app = makeApp();
+    const r = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(r.status).toBe(200);
+    expect(r.body.rows).toHaveLength(1);
+    expect(r.body.rows[0]).toMatchObject({ company: "Prairie Lending", registered_reason: "clicked a link", stage: "Clicked" });
+    expect(new Date(r.body.rows[0].registered_at).getTime()).toBe(click.getTime());
+    expect(r.body.rows[0].first_emailed).toBe(sent.toISOString());
+    // A later reply does not move the register date.
+    await pool.query(`UPDATE bi_engagement SET replied_at = now() WHERE contact_id = $1`, [a.id]);
+    const r2 = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(new Date(r2.body.rows[0].registered_at).getTime()).toBe(click.getTime());
+    expect(r2.body.rows[0].stage).toBe("Replied");
+  });
+
+  it("shows the register on a private link until it is switched off", async () => {
+    const app = makeApp();
+    const made = await request(app).post("/api/v1/bi/pgi-register/links").set("Authorization", `Bearer ${admin()}`).send({ label: "PGI America" });
+    expect(made.status).toBe(201);
+    const k = new URL(made.body.url).searchParams.get("k")!;
+    const view = await request(app).get(`/api/v1/bi/public/pgi-register?k=${k}`);
+    expect(view.status).toBe(200);
+    expect(view.body).toMatchObject({ ok: true, label: "PGI America", rows: [] });
+    await request(app).post(`/api/v1/bi/pgi-register/links/${made.body.id}/revoke`).set("Authorization", `Bearer ${admin()}`);
+    expect((await request(app).get(`/api/v1/bi/public/pgi-register?k=${k}`)).status).toBe(404);
+    expect((await request(app).get(`/api/v1/bi/public/pgi-register?k=wrong-token-wrong-token-1234`)).status).toBe(404);
+  });
+
+  it("records the intake being opened and sent from a person's own link, and registers the firm", async () => {
+    const co = await seedCompany({ legal_name: "Prairie Lending" });
+    const a = await seedContact(co.id, { full_name: "Sam Lee", email: "sam@prairie.test" });
+    const app = makeApp();
+    const t = intakeToken(a.id);
+    const open = await request(app).get(`/api/v1/bi/public/partner-intake?t=${t}`);
+    expect(open.body.contact).toMatchObject({ name: "Sam Lee", company: "Prairie Lending" });
+    expect((await request(app).get(`/api/v1/bi/public/partner-intake?t=${a.id}.forged`)).body.contact).toBeNull();
+    const bad = await request(app).post("/api/v1/bi/public/partner-intake").send({ t, answers: answers({ attest: false }) });
+    expect(bad.status).toBe(400);
+    const ok = await request(app).post("/api/v1/bi/public/partner-intake").send({ t, answers: answers({ existing: { has_agreement: "yes", with: "Another Co", since: "2025" } }) });
+    expect(ok.status).toBe(201);
+    const row = (await pool.query(`SELECT * FROM bi_partner_intakes WHERE contact_id = $1`, [a.id])).rows[0];
+    expect(row.opened_at).not.toBeNull();
+    expect(row.submitted_at).not.toBeNull();
+    expect(row.existing_agreement).toBe(true);
+    expect(row.existing_agreement_with).toBe("Another Co");
+    const reg = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(reg.body.rows[0]).toMatchObject({ company: "Prairie Lending", registered_reason: "opened the partner intake", stage: "Intake sent", existing_agreement: true });
+  });
+});

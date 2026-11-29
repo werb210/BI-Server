@@ -32,6 +32,7 @@ import biOutreachCrmRoutes from "./routes/biOutreachCrmRoutes";
 import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_IMPORT_v1
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
+import { pgiRegisterPublicRouter, pgiRegisterStaffRouter } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
 import biAuthRoutes, { biAppApplicantRoutes } from "./routes/biAuthRoutes";
 import biCommissionRoutes from "./routes/biCommissionRoutes";
 import biCrmRoutes from "./routes/biCrmRoutes";
@@ -258,6 +259,7 @@ app.use("/api/v1/bi/marketing", biCors, biMarketingEmailAssetPublicRouter);
 
 // BI_SERVER_EMAIL_LOGO_v24 - public brand asset; keep above every matching
 // requireAuth mount so mail clients and image proxies can fetch it unauthenticated.
+app.use("/api/v1/bi", biCors, pgiRegisterPublicRouter); // BI_SERVER_PGI_REGISTER_v1 - read-only register (private link) and partner intake
 app.use("/api/v1/bi", biCors, biPublicBrandRoutes);
 app.use("/api/v1/bi", biCors, biVisitorTrackRoutes); // BI_SERVER_BLOCK_v568 - public journey collector
 
@@ -357,6 +359,7 @@ app.use("/api/v1/bi", requireAuth, biCompanyActivityRoutes); // BI_SERVER_v789 [
 app.use("/api/v1/bi", requireAuth, biContactMergeRoutes); // BI_SERVER_v789 [90] staff-only per route
 app.use("/api/v1/bi", requireAuth, biContactAnalyticsRoutes); // BI_SERVER_CONTACT_ANALYTICS_v271
 app.use("/api/v1/bi", requireAuth, biEngagementRoutes); // BI_SERVER_ENGAGEMENT_v1 - PGI outreach tracking
+app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter); // BI_SERVER_PGI_REGISTER_v1 - register of firms we introduced
 app.use("/api/v1/bi", requireAuth, biFlowRoutes); // BI_SERVER_EMAIL_FLOWS_v1 - email flows (open / click decides the next email)
 app.use("/api/v1/bi", requireAuth, biCustomFieldsRoutes); // BI_SERVER_CUSTOM_FIELDS_v1 - staff; Admins change fields
 app.use("/api/v1/bi", requireAuth, biLeadScoresRoutes); // BI_SERVER_LEAD_SCORES_v1
