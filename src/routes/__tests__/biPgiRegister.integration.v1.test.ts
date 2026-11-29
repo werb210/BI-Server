@@ -91,4 +91,19 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     const reg = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
     expect(reg.body.rows[0]).toMatchObject({ company: "Prairie Lending", registered_reason: "opened the partner intake", stage: "Intake sent", existing_agreement: true });
   });
+
+  it("saves a broker intake without putting the brokerage on the register (BI_SERVER_BROKER_INTAKE_v1)", async () => {
+    const co = await seedCompany({ legal_name: "Peak Brokers" });
+    const a = await seedContact(co.id, { full_name: "Lee Ray", email: "lee@peak.test" });
+    const app = makeApp();
+    const t = intakeToken(a.id);
+    await request(app).get(`/api/v1/bi/public/partner-intake?t=${t}`);
+    const ok = await request(app).post("/api/v1/bi/public/partner-intake").send({ t, answers: answers({ kind: "broker", institution: { legal_name: "Peak Brokers", type: "Commercial loan broker" }, broker: { licensed: "no", deals_per_year: "40" } }) });
+    expect(ok.status).toBe(201);
+    const row = (await pool.query(`SELECT answers FROM bi_partner_intakes WHERE contact_id = $1`, [a.id])).rows[0];
+    expect(row.answers.kind).toBe("broker");
+    expect(row.answers.broker).toMatchObject({ licensed: "no", deals_per_year: "40" });
+    const reg = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(reg.body.rows).toHaveLength(0);
+  });
 });

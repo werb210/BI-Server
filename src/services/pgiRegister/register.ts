@@ -30,6 +30,9 @@ export async function syncRegister(db: Db): Promise<number> {
            FROM bi_partner_intakes i
            LEFT JOIN bi_contacts c ON c.id = i.contact_id
           WHERE coalesce(i.company_id, c.company_id) IS NOT NULL AND coalesce(i.opened_at, i.submitted_at) IS NOT NULL
+            -- BI_SERVER_BROKER_INTAKE_v1 - brokers stay off the register until the broker arrangement is settled.
+            AND coalesce(i.answers->>'kind', '') <> 'broker'
+            AND (c.id IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%'))
        ) s
        JOIN bi_companies co ON co.id = s.company_id
       ORDER BY s.company_id, s.at
@@ -160,6 +163,11 @@ const person = (v: any) => (v && typeof v === "object" ? { name: s(v.name, 120),
 export function cleanAnswers(b: any) {
   const x = b && typeof b === "object" ? b : {};
   return {
+    // BI_SERVER_BROKER_INTAKE_v1 - the broker intake on boreal.insure sends kind "broker" and a broker block.
+    kind: x.kind === "broker" ? ("broker" as const) : ("lender" as const),
+    broker: x.kind === "broker" ? {
+      licensed: s(x.broker?.licensed, 10), deals_per_year: s(x.broker?.deals_per_year, 60), lenders_used: s(x.broker?.lenders_used, 500),
+    } : null,
     institution: {
       legal_name: s(x.institution?.legal_name, 200), website: s(x.institution?.website, 200), type: s(x.institution?.type, 60),
       regulator: s(x.institution?.regulator, 120), regulator_id: s(x.institution?.regulator_id, 60),

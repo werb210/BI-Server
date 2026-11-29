@@ -136,15 +136,15 @@ pgiRegisterPublicRouter.post("/public/partner-intake", sendLimiter, wrap(async (
   const to = await notifyList().catch(() => [] as string[]);
   if (to.length) {
     const lines = [
-      `${answers.institution.legal_name} sent the partner intake.`,
+      `${answers.institution.legal_name} sent the ${answers.kind === "broker" ? "broker" : "partner"} intake.`,
       `From: ${answers.submitter?.name ?? ""} (${answers.submitter?.email ?? ""})`,
       `Type: ${answers.institution.type ?? ""}`,
       `Existing agreement for personal guarantee insurance: ${answers.existing.has_agreement}${has ? ` (with ${answers.existing.with}, since ${answers.existing.since ?? "not given"})` : ""}`,
-      "It is on the PGI register in Insurance > Marketing.",
+      answers.kind === "broker" ? "Brokers are not on the PGI register yet; the answers are saved with the contact." : "It is on the PGI register in Insurance > Marketing.",
     ];
     const html = lines.map((l) => `<p>${l.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`).join("");
     for (const addr of to) {
-      await sendBiMarketingEmail({ to: addr, subject: `Partner intake: ${answers.institution.legal_name}`, text: lines.join("\n"), html, transactional: true })
+      await sendBiMarketingEmail({ to: addr, subject: `${answers.kind === "broker" ? "Broker" : "Partner"} intake: ${answers.institution.legal_name}`, text: lines.join("\n"), html, transactional: true })
         .catch((err) => logger.warn({ err: (err as Error)?.message }, "bi.pgi_register.notify_failed"));
     }
   }
