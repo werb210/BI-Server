@@ -94,8 +94,9 @@ function brokerEmails(m: Mkt): Record<FlowKey, FlowEmail> {
 
 // BI_SERVER_OWN_APPLICATION_v1 (2026-11-20) - Todd: links go to our own site and application, never to PGI's site.
 const PGI_LINK = "https://www.boreal.insure";
+// BI_SERVER_US_LENDER_LINK_HOW_v1 (Todd 2026-11-30) - US bank and lender emails land on "How it works": /us-lenders#how.
 export const FLOW_PRESETS: FlowPreset[] = [
-  { key: "lender_us", name: "Lenders - United States", audience: "lender", market: "US", link_url: "https://www.boreal.insure/us-lenders", booking_url: TEAM_BOOKING, emails: lenderEmails(US_M) },
+  { key: "lender_us", name: "Lenders - United States", audience: "lender", market: "US", link_url: "https://www.boreal.insure/us-lenders#how", booking_url: TEAM_BOOKING, emails: lenderEmails(US_M) },
   { key: "lender_ca", name: "Lenders - Canada", audience: "lender", market: "CA", link_url: PGI_LINK, booking_url: TEAM_BOOKING, emails: lenderEmails(CA_M) },
   { key: "broker_ca", name: "Brokers - Canada", audience: "broker", market: "CA", link_url: PGI_LINK, booking_url: TEAM_BOOKING, emails: brokerEmails(CA_M) },
   { key: "broker_us", name: "Brokers - United States", audience: "broker", market: "US", link_url: "https://www.boreal.insure/us-brokers", booking_url: TEAM_BOOKING, emails: brokerEmails(US_M) },

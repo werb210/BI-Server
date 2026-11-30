@@ -77,8 +77,10 @@ export type Audience = "lender" | "broker";
 export const audienceOf = (raw: unknown): Audience | null => (raw === "lender" || raw === "broker" ? raw : null);
 /** Lender page, broker page, or (when we do not know) the page where the visitor says which they are. */
 export const audiencePath = (a?: Audience | null) => (a === "broker" ? "/us-brokers" : a === "lender" ? "/us-lenders" : "/us");
-export const repShareUrl = (code: string, a?: Audience | null) => `${SITE()}${audiencePath(a)}?rep=${encodeURIComponent(code)}`;
-export const contactInfoUrl = (code: string, token: string, a?: Audience | null) => `${SITE()}${audiencePath(a)}?rep=${encodeURIComponent(code)}&c=${encodeURIComponent(token)}`;
+// BI_SERVER_US_LENDER_LINK_HOW_v1 - lender links land on "How to become a partner".
+const howFor = (a?: Audience | null) => (a === "lender" ? "#how" : "");
+export const repShareUrl = (code: string, a?: Audience | null) => `${SITE()}${audiencePath(a)}?rep=${encodeURIComponent(code)}${howFor(a)}`;
+export const contactInfoUrl = (code: string, token: string, a?: Audience | null) => `${SITE()}${audiencePath(a)}?rep=${encodeURIComponent(code)}&c=${encodeURIComponent(token)}${howFor(a)}`;
 export const bookUrl = (code: string) => `${BOOK_URL}?rep=${encodeURIComponent(code)}`;
 
 // ------------------------------------------------------------------ contacts

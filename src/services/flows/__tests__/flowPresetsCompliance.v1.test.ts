@@ -20,3 +20,10 @@ describe("flow presets", () => {
     });
   }
 });
+
+// BI_SERVER_US_LENDER_LINK_HOW_v1 - US bank and lender emails land on "How to become a partner".
+describe("US lender link", () => {
+  it("goes to /us-lenders#how", () => {
+    expect(FLOW_PRESETS.find((f) => f.key === "lender_us")?.link_url).toBe("https://www.boreal.insure/us-lenders#how");
+  });
+});
