@@ -23,6 +23,9 @@ export interface AudienceFilter { includeTags?: string[]; excludeTags?: string[]
 
 // BI_SERVER_EMAIL_ALL_CONTACTS_v1 - Todd's rule (Nov 9, same as BF-Server v917): every CRM contact with an email
 // address gets campaign email. Only unsubscribed / suppressed addresses are left out; recorded consent is no longer a gate.
+// BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1 - a send skips people who said stop and addresses that bounced, nothing else
+// (a deleted duplicate's "deleted_from_crm" row used to block the contact that was kept).
+export const SEND_BLOCK_REASONS = `('unsubscribe', 'sendgrid_unsubscribe', 'group_unsubscribe', 'sendgrid_group_unsubscribe', 'complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report', 'reply_negative', 'manual', 'imported', 'bounce', 'sendgrid_bounce', 'hard_bounce', 'dropped', 'blocked')`;
 const eligible = `
   c.email IS NOT NULL AND position('@' in c.email) > 1
   AND ($1::text[] IS NULL OR EXISTS (
@@ -33,7 +36,8 @@ const eligible = `
     WHERE lower(trim(t)) = ANY($2)))
   AND NOT EXISTS (
     SELECT 1 FROM bi_suppressions s
-    WHERE lower(s.email) = lower(c.email) AND s.channel IN ('email', 'all')
+    WHERE (lower(s.email) = lower(c.email) OR s.contact_id = c.id) AND s.channel IN ('email', 'all')
+      AND s.reason IN ${SEND_BLOCK_REASONS}
   )
   AND ($3::int IS NULL OR NOT EXISTS (
     SELECT 1 FROM bi_sequence_events e JOIN bi_sequence_enrollments en ON en.id = e.enrollment_id
@@ -64,7 +68,7 @@ export function buildAudienceSelectSql(): string {
 export function buildAudienceBreakdownSql(): string {
   return `SELECT
     count(*) FILTER (WHERE c.email IS NOT NULL AND position('@' in c.email) > 1)::int AS with_email,
-    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM bi_suppressions s WHERE lower(s.email)=lower(c.email) AND s.channel IN ('email','all')))::int AS suppressed,
+    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM bi_suppressions s WHERE lower(s.email)=lower(c.email) AND s.channel IN ('email','all') AND s.reason IN ${SEND_BLOCK_REASONS}))::int AS suppressed,
     count(*) FILTER (WHERE c.marketing_consent_basis IS NULL)::int AS no_consent_recorded,
     count(*) FILTER (WHERE c.marketing_consent_expires_at IS NOT NULL AND c.marketing_consent_expires_at <= NOW())::int AS consent_expired
     FROM bi_contacts c`;

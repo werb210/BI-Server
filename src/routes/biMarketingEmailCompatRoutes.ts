@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { pool } from "../db";
-import { skipTextedDaysOf, audienceParams, buildAudienceBreakdownSql, buildAudienceCountSql, type AudienceFilter } from "../services/biEmailAudience";
+import { skipTextedDaysOf, audienceParams, buildAudienceBreakdownSql, buildAudienceCountSql, SEND_BLOCK_REASONS, type AudienceFilter } from "../services/biEmailAudience";
 import { renderEmailTemplate, type BrandedEmailTemplate } from "../services/emailTemplateRender";
 import { mergeFields, sendBiMarketingEmail, sendgridConfigured } from "../services/biSendgridService";
 import { PGI_HOLD_MESSAGE, pgiMarketingHeld } from "../lib/pgiMarketingHold";
@@ -69,7 +69,7 @@ router.get("/email/segments", async (_req, res) => {
       pool.query(`SELECT lower(trim(tag)) AS tag,
                count(DISTINCT c.id) FILTER (WHERE c.email IS NOT NULL AND position('@' in c.email) > 1
                  AND NOT EXISTS (SELECT 1 FROM bi_suppressions s
-                                  WHERE lower(s.email) = lower(c.email) AND s.channel IN ('email', 'all')))::int AS n,
+                                  WHERE lower(s.email) = lower(c.email) AND s.channel IN ('email', 'all') AND s.reason IN ${SEND_BLOCK_REASONS}))::int AS n,
                count(DISTINCT c.id)::int AS total
         FROM bi_contacts c
         CROSS JOIN LATERAL unnest(c.tags) AS tag

@@ -1,5 +1,6 @@
 // BI_SERVER_FLOWS_AUTO_ADD_v1 - who a flow is for, and adding them. A running flow now picks up new matching people on its
 // own (the flow worker calls addRunningAudiences every hour), so nobody has to press "Add the people" after each import.
+import { SEND_BLOCK_REASONS } from "../biEmailAudience";
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }> };
 
 const US_SQL = `(lower(btrim(coalesce(c.country, ''))) IN ('us', 'usa', 'united states', 'united states of america')
@@ -16,7 +17,8 @@ export function audienceSql(market: string): string {
                  OR ($1 = 'lender' AND lower(btrim(t)) LIKE 'bank%'))
      ${marketSql}
      AND NOT EXISTS (SELECT 1 FROM bi_suppressions s
-                      WHERE (lower(s.email) = lower(c.email) OR lower(s.identifier) = lower(c.email) OR s.contact_id = c.id) AND s.channel IN ('email', 'all'))`;
+                      WHERE (lower(s.email) = lower(c.email) OR lower(s.identifier) = lower(c.email) OR s.contact_id = c.id) AND s.channel IN ('email', 'all')
+                        AND s.reason IN ${SEND_BLOCK_REASONS})`; // BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1
 }
 
 /** Add everyone who matches a flow and is not in it yet; returns how many were added. */
