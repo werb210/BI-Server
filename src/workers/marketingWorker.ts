@@ -1,3 +1,4 @@
+import { SEND_BLOCK_REASONS } from "../services/biEmailAudience";
 import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { isSendableAt, nextSendableAt, scheduleFromNow, type SendWindow } from "../services/sequenceSchedule";
@@ -116,6 +117,7 @@ async function isSuppressed(contactId: string, channel: "sms" | "email", phone: 
           -- BI_SERVER_BLOCK_v719 - unsubscribes and CRM deletions are written to identifier, which this never read.
           OR (identifier IS NOT NULL AND (lower(identifier) = lower($3) OR identifier = $2)))
         AND channel IN ('all', $4)
+        AND ($4 <> 'email' OR reason IN ${SEND_BLOCK_REASONS}) -- BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1
       LIMIT 1`,
     [contactId, phone, email, channel],
   );

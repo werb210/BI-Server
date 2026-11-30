@@ -38,26 +38,24 @@ function requireStaffOrAdmin(req: any, res: any, next: any) {
 // OR-joined EXISTS against every suppression row for every contact. NOT IN over the suppression lists lets Postgres
 // build each list once as a hash and look contacts up in it. Same answer: not excluded, and neither the contact nor
 // its email is suppressed for email.
-export const CONTACT_MARKETING_SQL = `(NOT COALESCE(c.outreach_excluded, false)
-  AND c.id NOT IN (SELECT s.contact_id FROM bi_suppressions s WHERE s.channel IN ('email', 'all') AND s.contact_id IS NOT NULL)
-  AND (c.email IS NULL OR lower(c.email) NOT IN (
-        SELECT lower(s.email) FROM bi_suppressions s WHERE s.channel IN ('email', 'all') AND s.email IS NOT NULL
-        UNION ALL
-        SELECT lower(s.identifier) FROM bi_suppressions s WHERE s.channel IN ('email', 'all') AND s.identifier IS NOT NULL)))`;
-// BI_SERVER_CRM_MARKETING_REASON_v1 (Todd 2026-11-30) - why a contact shows "No": an unsubscribe from Boreal Risk
-// Management email, a bounce or spam report, or taken off outreach (by staff, or an automatic reply said they left).
-export const CONTACT_MARKETING_REASON_SQL = `(CASE WHEN ${CONTACT_MARKETING_SQL} THEN NULL ELSE coalesce((
-    SELECT CASE WHEN s.reason IN ('bounce', 'hard_bounce', 'dropped', 'blocked') THEN 'bounced'
-                WHEN s.reason IN ('complaint', 'spamreport', 'spam_report') THEN 'spam'
-                WHEN s.reason IN ('unsubscribe', 'sendgrid_unsubscribe', 'group_unsubscribe', 'sendgrid_group_unsubscribe') THEN 'unsubscribed'
+// BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1 (Todd 2026-11-30) - every contact is a marketing contact unless they said
+// stop: an unsubscribe, a spam report, a "no" reply, or staff adding them to do-not-email at their request. Being off the
+// outreach board, a bounce, or a deleted duplicate with the same address no longer makes a contact "No".
+export const OPTED_OUT_REASONS_SQL = `('unsubscribe', 'sendgrid_unsubscribe', 'group_unsubscribe', 'sendgrid_group_unsubscribe', 'complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report', 'reply_negative', 'manual', 'imported')`;
+export const UNDELIVERABLE_REASONS_SQL = `('bounce', 'sendgrid_bounce', 'hard_bounce', 'dropped', 'blocked')`;
+export const CONTACT_MARKETING_SQL = `(NOT EXISTS (SELECT 1 FROM bi_suppressions s
+   WHERE s.channel IN ('email', 'all') AND s.reason IN ${OPTED_OUT_REASONS_SQL}
+     AND (s.contact_id = c.id OR (c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)))))`;
+// BI_SERVER_CRM_MARKETING_REASON_v1 - why: the stop request, or (still a marketing contact) an address that bounced.
+export const CONTACT_MARKETING_REASON_SQL = `(SELECT CASE WHEN s.reason IN ${UNDELIVERABLE_REASONS_SQL} THEN 'bounced'
+                WHEN s.reason IN ('complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report') THEN 'spam'
                 WHEN s.reason = 'reply_negative' THEN 'said_no'
-                WHEN s.reason = 'deleted_from_crm' THEN 'deleted'
-                ELSE 'staff' END
+                WHEN s.reason = 'manual' THEN 'staff'
+                ELSE 'unsubscribed' END
       FROM bi_suppressions s
-     WHERE s.channel IN ('email', 'all')
+     WHERE s.channel IN ('email', 'all') AND (s.reason IN ${OPTED_OUT_REASONS_SQL} OR s.reason IN ${UNDELIVERABLE_REASONS_SQL})
        AND (s.contact_id = c.id OR (c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)))
-     ORDER BY s.created_at DESC LIMIT 1),
-    CASE WHEN COALESCE(c.outreach_excluded, false) THEN 'removed_from_outreach' END, 'staff') END)`;
+     ORDER BY (s.reason IN ${OPTED_OUT_REASONS_SQL}) DESC, s.created_at DESC LIMIT 1)`;
 const CONTACTS_SORT_COLS: Record<string, string> = {
   name: "c.full_name",
   full_name: "c.full_name",

@@ -14,8 +14,8 @@ const auth = () => `Bearer ${jwt.sign({ staffUserId: "staff-mr", role: "admin" }
 describe.skipIf(!process.env.DATABASE_URL)("BI marketing reason (real DB)", () => {
   beforeAll(async () => {
     const add = (k: string, excluded: boolean) => pool.query(`INSERT INTO bi_contacts (full_name, email, outreach_excluded) VALUES ($1, $2, $3)`, [`${k} ${tag}`, `${k}.${tag}@example.com`, excluded]);
-    await add("yes", false); await add("bounce", false); await add("unsub", false); await add("removed", true);
-    await pool.query(`INSERT INTO bi_suppressions (email, channel, reason) VALUES ($1, 'email', 'bounce'), ($2, 'email', 'unsubscribe')`, [`bounce.${tag}@example.com`, `unsub.${tag}@example.com`]);
+    await add("yes", false); await add("bounce", false); await add("unsub", false); await add("removed", true); await add("dupkept", false);
+    await pool.query(`INSERT INTO bi_suppressions (email, channel, reason) VALUES ($1, 'email', 'bounce'), ($2, 'email', 'unsubscribe'), ($3, 'all', 'deleted_from_crm')`, [`bounce.${tag}@example.com`, `unsub.${tag}@example.com`, `dupkept.${tag}@example.com`]);
   });
   afterAll(async () => {
     await pool.query(`DELETE FROM bi_suppressions WHERE email LIKE $1`, [`%.${tag}@example.com`]);
@@ -26,7 +26,9 @@ describe.skipIf(!process.env.DATABASE_URL)("BI marketing reason (real DB)", () =
     const a = express(); a.use(express.json()); a.use("/api/v1/bi", requireAuth, biCrmRoutes);
     const r = await request(a).get(`/api/v1/bi/crm/contacts?q=${tag}&pageSize=50`).set("Authorization", auth());
     expect(r.status).toBe(200);
-    const by = Object.fromEntries((r.body.data as any[]).map((c) => [String(c.full_name).split(" ")[0], c.marketing_block]));
-    expect(by).toEqual({ yes: null, bounce: "bounced", unsub: "unsubscribed", removed: "removed_from_outreach" });
+    const rows = r.body.data as any[];
+    const by = Object.fromEntries(rows.map((c) => [String(c.full_name).split(" ")[0], [c.marketing_contact, c.marketing_block]]));
+    // BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1 - only the unsubscribe is "No"; a bounce stays a marketing contact (never sent to).
+    expect(by).toEqual({ yes: [true, null], bounce: [true, "bounced"], unsub: [false, "unsubscribed"], removed: [true, null], dupkept: [true, null] });
   });
 });
