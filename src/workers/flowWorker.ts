@@ -386,22 +386,31 @@ export async function startSecondRound(db: Db, row: { id: string; flow_id: strin
  *  they were (the next email in their path, or done if they had had them all). */
 export async function restartAwayMembers(db: Db, deps: FlowDeps, now: Date): Promise<number> {
   if (!deps.replies) return 0;
-  const claim = await db.query(`INSERT INTO bi_one_time_jobs (name) VALUES ('restart_away_v1') ON CONFLICT (name) DO NOTHING RETURNING name`);
+  // BI_SERVER_RESTART_AWAY_DAILY_v1 (Todd 2026-11-30) - once a day, not once ever: when auto-reply detection gets better
+  // (help-desk acknowledgements, out-of-office openings), anyone a missed one stopped is put back the next day.
+  const job = `restart_away_${now.toISOString().slice(0, 10)}`;
+  const claim = await db.query(`INSERT INTO bi_one_time_jobs (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING name`, [job]);
   if (!claim.rowCount) return 0;
   const fromBox = String(biSendgridFrom() ?? "").trim().toLowerCase();
   const boxes = await db.query(
     `SELECT DISTINCT lower(btrim(coalesce(nullif(btrim(f.reply_to), ''), $1))) AS mailbox FROM bi_flows f WHERE f.status = 'active'
      UNION SELECT $1 WHERE $1 <> ''`, [fromBox]);
   const away = new Set<string>();
+  const answered = new Set<string>();
   for (const b of boxes.rows as Array<{ mailbox: string }>) {
     if (!b.mailbox) continue;
     try {
       const res = await deps.replies(b.mailbox, new Date(now.getTime() - 14 * 86_400_000));
-      for (const rep of res.replies) if (rep.auto_reply && !rep.left) away.add(String(rep.from).toLowerCase());
+      for (const rep of res.replies) {
+        const who = String(rep.from).toLowerCase();
+        if (rep.auto_reply && !rep.left) away.add(who); else answered.add(who);
+      }
     } catch (err) {
       logger.warn({ mailbox: b.mailbox, err: (err as Error)?.message }, "flow.worker.restart_away_read_failed");
     }
   }
+  // Someone who also wrote a real reply (or whose auto-reply says they left) stays stopped.
+  for (const who of answered) away.delete(who);
   let restarted = 0;
   for (const email of away) {
     const rows = await db.query(
@@ -422,7 +431,7 @@ export async function restartAwayMembers(db: Db, deps: FlowDeps, now: Date): Pro
       restarted += 1;
     }
   }
-  await db.query(`UPDATE bi_one_time_jobs SET done_at = now(), result = $1::jsonb WHERE name = 'restart_away_v1'`, [JSON.stringify({ away: away.size, restarted })]);
+  await db.query(`UPDATE bi_one_time_jobs SET done_at = now(), result = $1::jsonb WHERE name = $2`, [JSON.stringify({ away: away.size, restarted }), job]);
   logger.info({ away: away.size, restarted }, "flow.worker.restart_away_done");
   return restarted;
 }
