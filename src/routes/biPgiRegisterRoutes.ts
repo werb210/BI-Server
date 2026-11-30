@@ -14,7 +14,7 @@ import { logger } from "../platform/logger";
 import { ipRateLimit } from "../lib/ipRateLimit";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
 import {
-  cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, syncRegister,
+  cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, repContacts, syncRegister,
   type Db,
 } from "../services/pgiRegister/register";
 
@@ -32,11 +32,12 @@ const SITE = "https://www.boreal.insure";
 export const pgiRegisterStaffRouter = express.Router();
 pgiRegisterStaffRouter.get("/pgi-register", wrap(async (_req, res) => {
   await syncRegister(db());
-  const [rows, links] = await Promise.all([
+  const [rows, links, reps] = await Promise.all([
     registerReport(db()),
     db().query(`SELECT id::text, label, created_by, created_at, revoked_at, last_viewed_at, views FROM bi_pgi_report_links ORDER BY created_at DESC`),
+    repContacts(db()), // BI_SERVER_REP_REGISTER_v1 - every rep contact, registered or not
   ]);
-  res.json({ ok: true, rows, links: links.rows });
+  res.json({ ok: true, rows, links: links.rows, rep_contacts: reps });
 }));
 pgiRegisterStaffRouter.post("/pgi-register/links", wrap(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can make a link." });
@@ -65,7 +66,8 @@ pgiRegisterPublicRouter.get("/public/pgi-register", openLimiter, wrap(async (req
   const link = await openReportLink(db(), String(req.query.k ?? ""));
   if (!link) return res.status(404).json({ ok: false, error: "not_found", message: "This link is not valid or has been switched off." });
   await syncRegister(db());
-  const rows = await registerReport(db());
+  // BI_SERVER_REP_REGISTER_v1 - which rep introduced a firm is ours; PGI sees Boreal Risk Management as the introducer.
+  const rows = (await registerReport(db())).map(({ rep_id: _r, rep_name: _n, ...x }) => x);
   res.set("Cache-Control", "no-store");
   res.json({ ok: true, label: link.label, generated_at: new Date().toISOString(), rows });
 }));
