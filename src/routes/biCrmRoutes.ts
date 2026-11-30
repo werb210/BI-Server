@@ -44,6 +44,20 @@ export const CONTACT_MARKETING_SQL = `(NOT COALESCE(c.outreach_excluded, false)
         SELECT lower(s.email) FROM bi_suppressions s WHERE s.channel IN ('email', 'all') AND s.email IS NOT NULL
         UNION ALL
         SELECT lower(s.identifier) FROM bi_suppressions s WHERE s.channel IN ('email', 'all') AND s.identifier IS NOT NULL)))`;
+// BI_SERVER_CRM_MARKETING_REASON_v1 (Todd 2026-11-30) - why a contact shows "No": an unsubscribe from Boreal Risk
+// Management email, a bounce or spam report, or taken off outreach (by staff, or an automatic reply said they left).
+export const CONTACT_MARKETING_REASON_SQL = `(CASE WHEN ${CONTACT_MARKETING_SQL} THEN NULL ELSE coalesce((
+    SELECT CASE WHEN s.reason IN ('bounce', 'hard_bounce', 'dropped', 'blocked') THEN 'bounced'
+                WHEN s.reason IN ('complaint', 'spamreport', 'spam_report') THEN 'spam'
+                WHEN s.reason IN ('unsubscribe', 'sendgrid_unsubscribe', 'group_unsubscribe', 'sendgrid_group_unsubscribe') THEN 'unsubscribed'
+                WHEN s.reason = 'reply_negative' THEN 'said_no'
+                WHEN s.reason = 'deleted_from_crm' THEN 'deleted'
+                ELSE 'staff' END
+      FROM bi_suppressions s
+     WHERE s.channel IN ('email', 'all')
+       AND (s.contact_id = c.id OR (c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)))
+     ORDER BY s.created_at DESC LIMIT 1),
+    CASE WHEN COALESCE(c.outreach_excluded, false) THEN 'removed_from_outreach' END, 'staff') END)`;
 const CONTACTS_SORT_COLS: Record<string, string> = {
   name: "c.full_name",
   full_name: "c.full_name",
@@ -185,6 +199,7 @@ router.get("/crm/contacts", async (req, res) => {
            c.company_id,
            COALESCE(NULLIF(btrim(co.legal_name), ''), NULLIF(btrim(c.organization_name), '')) AS company_name,
            ${CONTACT_MARKETING_SQL} AS marketing_contact,
+           ${CONTACT_MARKETING_REASON_SQL} AS marketing_block,
            c.created_at
       FROM bi_contacts c
       LEFT JOIN bi_companies co ON co.id = c.company_id
