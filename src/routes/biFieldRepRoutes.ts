@@ -24,6 +24,7 @@ import { ipRateLimit } from "../lib/ipRateLimit";
 import { normalizeE164 } from "../util/phoneE164";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { mirrorToContact } from "../services/crmMirrorService";
+import { repContacts, syncRegister } from "../services/pgiRegister/register";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
 import { sendOutreachSms } from "../services/smsService";
 import {
@@ -50,7 +51,9 @@ export const followUpDeps: FollowUpDeps = {
   mirror: async (c: CleanContact, rep: Rep) => {
     const r = await mirrorToContact({
       source: "applicant", full_name: c.full_name || c.email || c.phone_e164 || "Event contact", email: c.email, phone_e164: c.phone_e164,
-      company_name: c.company_name, lifecycle_stage: "lead", extra_tags: ["us_lenders", "field_rep", `rep:${rep.code}`],
+      company_name: c.company_name, lifecycle_stage: "lead", // BI_SERVER_REP_REGISTER_v1 - tagged by who they are, so lenders reach the lender flow and the register and
+      // brokers do not (every rep contact used to be tagged us_lenders, brokers included).
+      extra_tags: [...(c.audience === "broker" ? ["broker"] : c.audience === "lender" ? ["lender", "us_lenders"] : ["us_lenders"]), "field_rep", `rep:${rep.code}`],
     });
     return r.contact_id;
   },
@@ -189,12 +192,16 @@ export function contactStatus(c: { email?: string | null; email_sent_at?: unknow
 fieldPublicRouter.get("/field/me", repLimiter, requireRep, requireSigned, async (req: Request, res: Response) => {
   const rep = (req as any).rep as Rep;
   const rows = (await db().query(`SELECT ${CONTACT_COLS} FROM bi_field_contacts WHERE rep_id = $1::uuid ORDER BY created_at DESC LIMIT 500`, [rep.id])).rows;
+  await syncRegister(db() as any).catch((err) => logger.warn({ err: String(err) }, "[field-reps] register sync failed"));
+  const progress = await repContacts(db() as any, rep.id).catch((err) => { logger.warn({ err: String(err) }, "[field-reps] progress failed"); return [] as Awaited<ReturnType<typeof repContacts>>; });
+  const byId = new Map(progress.map((p) => [p.id, p]));
   res.json({
     ok: true,
     rep: { code: rep.code, full_name: rep.full_name, company_name: rep.company_name },
     links: { share: repShareUrl(rep.code), share_lender: repShareUrl(rep.code, "lender"), share_broker: repShareUrl(rep.code, "broker"), book: bookUrl(rep.code) },
-    counts: { total: rows.length, opened: rows.filter((r) => r.email_opened_at).length },
-    contacts: rows.map((r) => ({ ...r, status: contactStatus(r) })),
+    counts: { total: rows.length, opened: rows.filter((r) => r.email_opened_at).length, registered: progress.filter((p) => p.on_register && p.credited_to_rep).length },
+    // BI_SERVER_REP_REGISTER_v1 - the rep sees how far each contact has got and whether it is on the PGI register in their name.
+    contacts: rows.map((r) => { const p = byId.get(r.id); return { ...r, status: contactStatus(r), stage: p?.stage ?? null, on_register: !!(p?.on_register && p?.credited_to_rep) }; }),
   });
 });
 

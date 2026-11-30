@@ -15,10 +15,18 @@ const LENDER_TAG_SQL = (alias: string) =>
 /** Put every lender or bank firm with a first real engagement on the register (firms already on it keep their date). */
 export async function syncRegister(db: Db): Promise<number> {
   const r = await db.query(
-    `INSERT INTO bi_pgi_register (company_id, registered_at, registered_reason)
-     SELECT DISTINCT ON (s.company_id) s.company_id, s.at, s.reason
+    `INSERT INTO bi_pgi_register (company_id, registered_at, registered_reason, rep_id)
+     SELECT DISTINCT ON (s.company_id) s.company_id, s.at, s.reason, s.rep_id
        FROM (
-         SELECT c.company_id, x.at, x.reason
+         -- BI_SERVER_REP_REGISTER_v1 - a bank or lender a field rep met in person; brokers stay off.
+         SELECT c.company_id, f.created_at AS at, 'met ' || r.full_name AS reason, f.rep_id
+           FROM bi_field_contacts f
+           JOIN bi_field_reps r ON r.id = f.rep_id
+           JOIN bi_contacts c ON c.id = f.contact_id
+          WHERE c.company_id IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') <> 'broker'
+            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
+         UNION ALL
+         SELECT c.company_id, x.at, x.reason, NULL::uuid
            FROM bi_engagement e
            JOIN bi_contacts c ON c.id = e.contact_id
            CROSS JOIN LATERAL (VALUES (e.clicked_at, 'clicked a link'), (e.replied_at, 'replied'), (e.booked_at, 'booked a call'),
@@ -26,7 +34,8 @@ export async function syncRegister(db: Db): Promise<number> {
           WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
          UNION ALL
          SELECT coalesce(i.company_id, c.company_id), coalesce(i.opened_at, i.submitted_at),
-                CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END
+                CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END,
+                (SELECT f.rep_id FROM bi_field_contacts f WHERE f.contact_id = i.contact_id ORDER BY f.created_at LIMIT 1)
            FROM bi_partner_intakes i
            LEFT JOIN bi_contacts c ON c.id = i.contact_id
           WHERE coalesce(i.company_id, c.company_id) IS NOT NULL AND coalesce(i.opened_at, i.submitted_at) IS NOT NULL
@@ -53,6 +62,8 @@ export type RegisterRow = {
   first_call: string | null; first_demo: string | null; intake_opened: string | null; intake_sent: string | null;
   existing_agreement: boolean | null; existing_agreement_with: string | null;
   stage: string; people: RegisterPerson[];
+  /** BI_SERVER_REP_REGISTER_v1 - the field rep credited with the introduction (staff only; not on PGI's page). */
+  rep_id: string | null; rep_name: string | null;
 };
 
 const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
@@ -73,8 +84,9 @@ export function stageOf(r: Pick<RegisterRow, "intake_sent" | "intake_opened" | "
 export async function registerReport(db: Db): Promise<RegisterRow[]> {
   const firms = await db.query(
     `SELECT r.company_id::text, coalesce(nullif(co.operating_name, ''), co.legal_name) AS company, co.website, co.city, co.province,
-            co.country, r.registered_at, r.registered_reason, r.listed_at
+            co.country, r.registered_at, r.registered_reason, r.listed_at, r.rep_id::text, fr.full_name AS rep_name
        FROM bi_pgi_register r JOIN bi_companies co ON co.id = r.company_id
+       LEFT JOIN bi_field_reps fr ON fr.id = r.rep_id
       WHERE r.withdrawn_at IS NULL
       ORDER BY r.registered_at DESC`,
   );
@@ -118,7 +130,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
       intake_sent: minIso(first("intake_sent"), ...intakes.map((x) => iso(x.submitted_at))),
       existing_agreement: intakes.find((x) => x.existing_agreement !== null)?.existing_agreement ?? null,
       existing_agreement_with: intakes.find((x) => x.existing_agreement_with)?.existing_agreement_with ?? null,
-      stage: "", people: ps,
+      stage: "", people: ps, rep_id: f.rep_id ?? null, rep_name: f.rep_name ?? null,
     };
     row.stage = stageOf(row);
     return row;
@@ -205,4 +217,42 @@ export function intakeProblems(a: IntakeAnswers): string[] {
   if (!a.attest) p.push("Confirmation that your answers are accurate");
   if (!a.consent) p.push("Consent to be registered with PGI America Ltd.");
   return p;
+}
+
+// ---- BI_SERVER_REP_REGISTER_v1 - every contact a field rep brought in, and how far it has got ----
+export type RepContactRow = {
+  id: string; rep_id: string; rep_name: string; audience: string | null; full_name: string | null; company_name: string | null;
+  title: string | null; email: string | null; phone_e164: string | null; source: string; added_at: string;
+  emailed: string | null; opened: string | null; clicked: string | null; replied: string | null; call: string | null;
+  intake_opened: string | null; intake_sent: string | null; on_register: boolean; registered_at: string | null; credited_to_rep: boolean; stage: string;
+};
+export async function repContacts(db: Db, repId?: string | null): Promise<RepContactRow[]> {
+  const r = await db.query(
+    `SELECT f.id::text, f.rep_id::text, fr.full_name AS rep_name, f.audience, f.full_name, coalesce(nullif(f.company_name, ''), co.legal_name) AS company_name,
+            f.title, f.email, f.phone_e164, f.source, f.created_at, coalesce(e.sent_at, f.email_sent_at) AS emailed,
+            coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at, e.met_at) AS call_at,
+            i.opened_at AS intake_opened, i.submitted_at AS intake_sent, pr.registered_at, pr.rep_id::text AS register_rep
+       FROM bi_field_contacts f
+       JOIN bi_field_reps fr ON fr.id = f.rep_id
+       LEFT JOIN bi_contacts c ON c.id = f.contact_id
+       LEFT JOIN bi_companies co ON co.id = c.company_id
+       LEFT JOIN bi_engagement e ON e.contact_id = f.contact_id
+       LEFT JOIN bi_partner_intakes i ON i.contact_id = f.contact_id
+       LEFT JOIN bi_pgi_register pr ON pr.company_id = c.company_id AND pr.withdrawn_at IS NULL
+      WHERE ($1::uuid IS NULL OR f.rep_id = $1::uuid)
+      ORDER BY f.created_at DESC LIMIT 2000`,
+    [repId ?? null],
+  );
+  return r.rows.map((x) => {
+    const row = {
+      id: x.id, rep_id: x.rep_id, rep_name: x.rep_name, audience: x.audience ?? null, full_name: x.full_name ?? null, company_name: x.company_name ?? null,
+      title: x.title ?? null, email: x.email ?? null, phone_e164: x.phone_e164 ?? null, source: x.source, added_at: iso(x.created_at)!,
+      emailed: iso(x.emailed), opened: iso(x.opened), clicked: iso(x.clicked_at), replied: iso(x.replied_at), call: iso(x.call_at),
+      intake_opened: iso(x.intake_opened), intake_sent: iso(x.intake_sent), on_register: !!x.registered_at, registered_at: iso(x.registered_at),
+      credited_to_rep: !!x.register_rep && x.register_rep === x.rep_id, stage: "",
+    };
+    row.stage = row.intake_sent ? "Intake sent" : row.intake_opened ? "Intake opened" : row.call ? "Call or meeting" : row.replied ? "Replied"
+      : row.clicked ? "Clicked" : row.opened ? "Opened" : row.emailed ? "Emailed" : "Added";
+    return row;
+  });
 }

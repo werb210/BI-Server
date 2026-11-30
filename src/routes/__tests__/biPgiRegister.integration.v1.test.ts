@@ -106,4 +106,34 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     const reg = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
     expect(reg.body.rows).toHaveLength(0);
   });
+
+  // BI_SERVER_REP_REGISTER_v1
+  it("puts a lender a field rep met on the register in the rep's name, lists every rep contact, and hides the rep from PGI", async () => {
+    await pool.query(`TRUNCATE bi_field_contacts, bi_field_reps CASCADE`);
+    const rep = (await pool.query(`INSERT INTO bi_field_reps (code, full_name, pin_hash) VALUES ('tony01', 'Anthony Allen', 'x:y') RETURNING id::text`)).rows[0].id;
+    const bank = await seedCompany({ legal_name: "Lone Star Bank" });
+    const brk = await seedCompany({ legal_name: "Deal Brokers" });
+    const a = await seedContact(bank.id, { full_name: "Jo Banker", email: "jo@lonestar.test" });
+    const b = await seedContact(brk.id, { full_name: "Bo Broker", email: "bo@deal.test" });
+    await pool.query(`UPDATE bi_contacts SET tags = ARRAY['broker'] WHERE id = $1`, [b.id]);
+    await pool.query(
+      `INSERT INTO bi_field_contacts (rep_id, full_name, email, source, track_token, audience, contact_id) VALUES
+         ($1, 'Jo Banker', 'jo@lonestar.test', 'card', 'tok-aaaaaaaaaaaaaaaaaa', 'lender', $2),
+         ($1, 'Bo Broker', 'bo@deal.test', 'manual', 'tok-bbbbbbbbbbbbbbbbbb', 'broker', $3),
+         ($1, 'No Firm', 'nf@x.test', 'manual', 'tok-cccccccccccccccccc', 'lender', NULL)`, [rep, a.id, b.id]);
+    const app = makeApp();
+    const r = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(r.body.rows).toHaveLength(1);
+    expect(r.body.rows[0]).toMatchObject({ company: "Lone Star Bank", registered_reason: "met Anthony Allen", rep_name: "Anthony Allen" });
+    expect(r.body.rep_contacts).toHaveLength(3);
+    const jo = r.body.rep_contacts.find((x: any) => x.full_name === "Jo Banker");
+    expect(jo).toMatchObject({ on_register: true, credited_to_rep: true, rep_name: "Anthony Allen" });
+    expect(r.body.rep_contacts.find((x: any) => x.full_name === "Bo Broker").on_register).toBe(false);
+    const link = await request(app).post("/api/v1/bi/pgi-register/links").set("Authorization", `Bearer ${admin()}`).send({ label: "PGI" });
+    const k = new URL(link.body.url).searchParams.get("k");
+    const pub = await request(app).get(`/api/v1/bi/public/pgi-register?k=${k}`);
+    expect(pub.body.rows[0].company).toBe("Lone Star Bank");
+    expect(pub.body.rows[0].rep_name).toBeUndefined();
+    expect(pub.body.rows[0].rep_id).toBeUndefined();
+  });
 });
