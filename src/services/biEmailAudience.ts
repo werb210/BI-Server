@@ -34,11 +34,11 @@ const eligible = `
   AND ($2::text[] IS NULL OR NOT EXISTS (
     SELECT 1 FROM unnest(COALESCE(c.tags, '{}')) AS t
     WHERE lower(trim(t)) = ANY($2)))
-  AND NOT EXISTS (
-    SELECT 1 FROM bi_suppressions s
-    WHERE (lower(s.email) = lower(c.email) OR s.contact_id = c.id) AND s.channel IN ('email', 'all')
-      AND s.reason IN ${SEND_BLOCK_REASONS}
-  )
+  -- BI_SERVER_MARKETING_SQL_SPEED_v1 - hashed NOT IN lists, not a per-row OR.
+  AND lower(c.email) NOT IN (SELECT lower(coalesce(s.email, s.identifier)) FROM bi_suppressions s
+        WHERE coalesce(s.email, s.identifier) IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${SEND_BLOCK_REASONS})
+  AND c.id NOT IN (SELECT s.contact_id FROM bi_suppressions s
+        WHERE s.contact_id IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${SEND_BLOCK_REASONS})
   AND ($3::int IS NULL OR NOT EXISTS (
     SELECT 1 FROM bi_sequence_events e JOIN bi_sequence_enrollments en ON en.id = e.enrollment_id
     WHERE en.contact_id = c.id AND e.event_type = 'sent' AND e.channel = 'sms'
