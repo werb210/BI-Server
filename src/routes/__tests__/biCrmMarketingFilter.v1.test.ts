@@ -27,16 +27,16 @@ describe("GET /crm/contacts?marketing=", () => {
     const r = await request(app()).get("/api/v1/bi/crm/crm/contacts?marketing=yes").set("Authorization", `Bearer ${token()}`);
     expect(r.status).toBe(200);
     // BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1 - only a stop request makes a contact "No", not being off outreach.
-    expect(listSql()).toMatch(/WHERE[\s\S]*\(NOT EXISTS \(SELECT 1 FROM bi_suppressions s/);
+    expect(listSql()).toMatch(/WHERE[\s\S]*\(c\.id NOT IN \(SELECT s\.contact_id FROM bi_suppressions s/);
     expect(listSql()).not.toMatch(/WHERE[\s\S]*outreach_excluded/);
-    expect(listSql()).not.toMatch(/NOT \(NOT EXISTS/);
+    expect(listSql()).not.toMatch(/NOT \(c\.id NOT IN/);
   });
   it("no keeps non-marketing contacts only", async () => {
     await request(app()).get("/api/v1/bi/crm/crm/contacts?marketing=no").set("Authorization", `Bearer ${token()}`);
-    expect(listSql()).toMatch(/NOT \(NOT EXISTS \(SELECT 1 FROM bi_suppressions s/);
+    expect(listSql()).toMatch(/NOT \(c\.id NOT IN \(SELECT s\.contact_id FROM bi_suppressions s/);
   });
   it("no filter by default", async () => {
     await request(app()).get("/api/v1/bi/crm/crm/contacts").set("Authorization", `Bearer ${token()}`);
-    expect(listSql()).not.toMatch(/WHERE[^]*AND \(NOT EXISTS \(SELECT 1 FROM bi_suppressions s/);
+    expect(listSql()).not.toMatch(/WHERE[^]*AND \(c\.id NOT IN \(SELECT s\.contact_id/);
   });
 });

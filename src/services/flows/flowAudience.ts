@@ -16,9 +16,10 @@ export function audienceSql(market: string): string {
                  -- BI_SERVER_BANKS_IN_LENDER_FLOWS_v1 - Todd: banks get the lender emails too.
                  OR ($1 = 'lender' AND lower(btrim(t)) LIKE 'bank%'))
      ${marketSql}
-     AND NOT EXISTS (SELECT 1 FROM bi_suppressions s
-                      WHERE (lower(s.email) = lower(c.email) OR lower(s.identifier) = lower(c.email) OR s.contact_id = c.id) AND s.channel IN ('email', 'all')
-                        AND s.reason IN ${SEND_BLOCK_REASONS})`; // BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1
+     AND lower(c.email) NOT IN (SELECT lower(coalesce(s.email, s.identifier)) FROM bi_suppressions s -- BI_SERVER_MARKETING_SQL_SPEED_v1
+            WHERE coalesce(s.email, s.identifier) IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${SEND_BLOCK_REASONS})
+     AND c.id NOT IN (SELECT s.contact_id FROM bi_suppressions s
+            WHERE s.contact_id IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${SEND_BLOCK_REASONS})`; // BI_SERVER_MARKETING_ONLY_UNSUBSCRIBES_v1
 }
 
 /** Add everyone who matches a flow and is not in it yet; returns how many were added. */

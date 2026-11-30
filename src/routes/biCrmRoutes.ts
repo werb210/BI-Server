@@ -43,19 +43,24 @@ function requireStaffOrAdmin(req: any, res: any, next: any) {
 // outreach board, a bounce, or a deleted duplicate with the same address no longer makes a contact "No".
 export const OPTED_OUT_REASONS_SQL = `('unsubscribe', 'sendgrid_unsubscribe', 'group_unsubscribe', 'sendgrid_group_unsubscribe', 'complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report', 'reply_negative', 'manual', 'imported')`;
 export const UNDELIVERABLE_REASONS_SQL = `('bounce', 'sendgrid_bounce', 'hard_bounce', 'dropped', 'blocked')`;
-export const CONTACT_MARKETING_SQL = `(NOT EXISTS (SELECT 1 FROM bi_suppressions s
-   WHERE s.channel IN ('email', 'all') AND s.reason IN ${OPTED_OUT_REASONS_SQL}
-     AND (s.contact_id = c.id OR (c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)))))`;
+// BI_SERVER_MARKETING_SQL_SPEED_v1 - NOT IN (hashed once per query), not a per-row EXISTS with an OR: the per-row form
+// made every CRM page take 7-10 s and page 2 of 500 timed out (503).
+export const CONTACT_MARKETING_SQL = `(c.id NOT IN (SELECT s.contact_id FROM bi_suppressions s
+     WHERE s.contact_id IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${OPTED_OUT_REASONS_SQL})
+   AND (c.email IS NULL OR lower(c.email) NOT IN (SELECT lower(coalesce(s.email, s.identifier)) FROM bi_suppressions s
+     WHERE coalesce(s.email, s.identifier) IS NOT NULL AND s.channel IN ('email', 'all') AND s.reason IN ${OPTED_OUT_REASONS_SQL})))`;
 // BI_SERVER_CRM_MARKETING_REASON_v1 - why: the stop request, or (still a marketing contact) an address that bounced.
-export const CONTACT_MARKETING_REASON_SQL = `(SELECT CASE WHEN s.reason IN ${UNDELIVERABLE_REASONS_SQL} THEN 'bounced'
-                WHEN s.reason IN ('complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report') THEN 'spam'
-                WHEN s.reason = 'reply_negative' THEN 'said_no'
-                WHEN s.reason = 'manual' THEN 'staff'
+export const CONTACT_MARKETING_REASON_SQL = `(SELECT CASE WHEN x.reason IN ${UNDELIVERABLE_REASONS_SQL} THEN 'bounced'
+                WHEN x.reason IN ('complaint', 'spamreport', 'spam_report', 'sendgrid_spam_report') THEN 'spam'
+                WHEN x.reason = 'reply_negative' THEN 'said_no'
+                WHEN x.reason = 'manual' THEN 'staff'
                 ELSE 'unsubscribed' END
-      FROM bi_suppressions s
-     WHERE s.channel IN ('email', 'all') AND (s.reason IN ${OPTED_OUT_REASONS_SQL} OR s.reason IN ${UNDELIVERABLE_REASONS_SQL})
-       AND (s.contact_id = c.id OR (c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)))
-     ORDER BY (s.reason IN ${OPTED_OUT_REASONS_SQL}) DESC, s.created_at DESC LIMIT 1)`;
+      FROM (SELECT s.reason, s.created_at FROM bi_suppressions s WHERE s.contact_id = c.id AND s.channel IN ('email', 'all')
+              AND (s.reason IN ${OPTED_OUT_REASONS_SQL} OR s.reason IN ${UNDELIVERABLE_REASONS_SQL})
+            UNION ALL
+            SELECT s.reason, s.created_at FROM bi_suppressions s WHERE c.email IS NOT NULL AND lower(coalesce(s.email, s.identifier, '')) = lower(c.email)
+              AND s.channel IN ('email', 'all') AND (s.reason IN ${OPTED_OUT_REASONS_SQL} OR s.reason IN ${UNDELIVERABLE_REASONS_SQL})) x
+     ORDER BY (x.reason IN ${OPTED_OUT_REASONS_SQL}) DESC, x.created_at DESC LIMIT 1)`;
 const CONTACTS_SORT_COLS: Record<string, string> = {
   name: "c.full_name",
   full_name: "c.full_name",

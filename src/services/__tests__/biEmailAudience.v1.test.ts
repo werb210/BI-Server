@@ -11,7 +11,7 @@ describe("BI bulk marketing audience", () => {
     it(`${name} does not require recorded consent`, () => expect(sql).not.toContain("marketing_consent_basis"));
     it(`${name} needs an email address`, () => expect(sql).toContain("position('@' in c.email) > 1"));
     it(`${name} excludes suppressions`, () => expect(sql).toContain("s.channel IN ('email', 'all')"));
-    it(`${name} matches suppression email case-insensitively`, () => expect(sql).toContain("lower(s.email) = lower(c.email)"));
+    it(`${name} matches suppression email case-insensitively`, () => expect(sql).toContain("lower(c.email) NOT IN (SELECT lower(coalesce(s.email, s.identifier))")); // BI_SERVER_MARKETING_SQL_SPEED_v1
     it(`${name} requires a plausible email`, () => expect(sql).toContain("position('@' in c.email) > 1"));
     it(`${name} applies include tags without regard to case`, () => expect(sql).toContain("lower(trim(t)) = ANY($1)"));
     it(`${name} applies exclude tags without regard to case`, () => {
