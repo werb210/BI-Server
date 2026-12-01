@@ -34,12 +34,12 @@ describe.skipIf(!HAS_DB)("BI CRM history, recycle bin and import matching", () =
     const id = c.rows[0].id;
     expect((await request(a).patch(`/api/v1/bi/crm/contacts/${id}`).set(auth).send({ title: "CFO" })).status).toBe(200);
     const h = await request(a).get(`/api/v1/bi/crm/contacts/${id}/history`).set(auth);
-    expect(h.body.history).toEqual(expect.arrayContaining([expect.objectContaining({ field: "title", new_value: "CFO", changed_by: "staff-77", source: "staff" })]));
+    expect(h.body.data).toEqual(expect.arrayContaining([expect.objectContaining({ field: "title", label: "Job title", new_value: "CFO", changed_by: "staff-77", source_label: "Portal" })]));
     expect((await request(a).delete(`/api/v1/bi/crm/contacts/${id}`).set(auth)).status).toBe(200);
     const bin = await request(a).get(`/api/v1/bi/crm/recycle-bin`).set(auth);
-    const rec = bin.body.records.find((r: any) => r.record_id === id);
+    const rec = bin.body.data.find((r: any) => r.record_id === id);
     expect(rec).toMatchObject({ entity: "contact", label: `Jane ${tag}`, deleted_by: "staff-77", days_left: 30 });
-    expect((await request(a).post(`/api/v1/bi/crm/recycle-bin/${rec.id}/restore`).set(auth)).body).toEqual({ result: "restored" });
+    expect((await request(a).post(`/api/v1/bi/crm/recycle-bin/${rec.id}/restore`).set(auth)).body).toMatchObject({ ok: true, result: "restored", entity: "contact", record_id: id });
     expect((await pool.query(`SELECT title FROM bi_contacts WHERE id = $1`, [id])).rows[0].title).toBe("CFO");
   });
 
