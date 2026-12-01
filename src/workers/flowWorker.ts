@@ -87,8 +87,11 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
       for (const row of r.rows) {
         out.stopped += 1;
         // BI_SERVER_ENGAGEMENT_v1 - the reply goes on the follow-up queue with what kind of reply it is.
-        await recordReply(db as any, { contactId: row.contact_id, at: new Date(rep.at), subject: rep.subject ?? null, body: rep.snippet ?? null, mailbox: b.mailbox })
-          .catch((err: unknown) => logger.warn({ err: (err as Error)?.message }, "flow.worker.engagement_reply_failed"));
+        const kind = await recordReply(db as any, { contactId: row.contact_id, at: new Date(rep.at), subject: rep.subject ?? null, body: rep.snippet ?? null, mailbox: b.mailbox })
+          .catch((err: unknown) => { logger.warn({ err: (err as Error)?.message }, "flow.worker.engagement_reply_failed"); return null; });
+        // BF_SERVER_REPLY_STOP_UNSUBSCRIBE_v1 - a reply asking to stop unsubscribes them from Boreal Risk Management email
+        // (this brand only; Keystone and Boreal Financial keep their own lists).
+        if (kind === "unsubscribe") await unsubscribeByReply(db, rep.from, row.contact_id);
         await db.query(
           `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
            VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', 'replied', $2, $3::jsonb)`,
@@ -99,6 +102,28 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
   }
   return out;
 }
+/** BF_SERVER_REPLY_STOP_UNSUBSCRIBE_v1 - put the address on the Boreal Risk Management email suppression list (which
+ *  every audience and flow already leaves out) and note it on the contact. */
+export async function unsubscribeByReply(db: Pick<Pool, "query">, email: string, contactId: string): Promise<void> {
+  try {
+    const r = await db.query(
+      `INSERT INTO bi_suppressions (identifier, email, channel, reason)
+       SELECT $1, $1, 'email', 'unsubscribe'
+        WHERE NOT EXISTS (SELECT 1 FROM bi_suppressions WHERE lower(email) = lower($1) AND channel IN ('email', 'all'))`,
+      [email],
+    );
+    if (r.rowCount) {
+      await db.query(
+        `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+         VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', 'unsubscribed', $2, '{}'::jsonb)`,
+        [contactId, "Replied asking us to stop, so they are unsubscribed from Boreal Risk Management emails."],
+      );
+    }
+  } catch (err) {
+    logger.warn({ err: (err as Error)?.message }, "flow.worker.reply_unsubscribe_failed");
+  }
+}
+
 /** BI_SERVER_AUTO_REPLY_REFERRALS_v1 - the colleagues an auto-reply names become contacts at the same company, with the
  *  same tags, so they join the same flow on the next hourly pass. A sender who has left gets a note and is taken off
  *  outreach (they will not read it); nobody is unsubscribed. */
