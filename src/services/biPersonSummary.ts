@@ -20,11 +20,13 @@ export async function findBiPerson(db: Db, emailRaw: unknown, phoneRaw: unknown)
   const phone = normalizePhone(phoneRaw);
   if (!email && !phone) return { ok: false as const, error: "email_or_phone_required" };
   const contacts = await db.query(
-    `SELECT id::text AS id, COALESCE(NULLIF(full_name, ''), trim(concat_ws(' ', first_name, last_name))) AS name,
-            email, phone_e164, lifecycle_stage, outreach_status, outreach_stage, organization_name, created_at
-       FROM bi_contacts
-      WHERE ($1::text IS NOT NULL AND lower(email) = $1) OR ($2::text IS NOT NULL AND phone_e164 = $2)
-      ORDER BY created_at DESC LIMIT 1`,
+    `SELECT c.id::text AS id, COALESCE(NULLIF(c.full_name, ''), trim(concat_ws(' ', c.first_name, c.last_name))) AS name,
+            c.email, c.phone_e164, c.lifecycle_stage, c.outreach_status, c.outreach_stage, c.organization_name, c.created_at,
+            c.title AS job_title, COALESCE(NULLIF(co.operating_name, ''), co.legal_name) AS company_name -- BI_SERVER_OUTLOOK_CARD_FIELDS_v1 (for the Outlook sidebar)
+       FROM bi_contacts c
+       LEFT JOIN bi_companies co ON co.id = c.company_id
+      WHERE ($1::text IS NOT NULL AND lower(c.email) = $1) OR ($2::text IS NOT NULL AND c.phone_e164 = $2)
+      ORDER BY c.created_at DESC LIMIT 1`,
     [email, phone],
   );
   const apps = await db.query(
