@@ -65,16 +65,36 @@ describe.skipIf(!HAS_DB)("BI_SERVER_CRM_LIST_SPEED_v1 contact list paging", () =
     const { default: crm } = await import("../routes/biCrmRoutes");
     const a = express(); a.use(express.json()); a.use("/api/v1/bi", requireAuth, crm);
     const tok = jwt.sign({ staffUserId: "staff-77", role: "admin" }, process.env.JWT_SECRET as string);
-    for (const n of ["Alpha", "Bravo", "Charlie"]) await pool.query(`INSERT INTO bi_contacts (full_name, email, tags) VALUES ($1, $2, ARRAY['pagetest'])`, [`${n} ${tag}`, `${n.toLowerCase()}-${tag}@x.test`]);
+    for (const n of ["Alpha", "Bravo", "Charlie"]) await pool.query(`INSERT INTO bi_contacts (full_name, email, tags) VALUES ($1, $2, ARRAY[$3])`, [`${n} ${tag}`, `${n.toLowerCase()}-${tag}@x.test`, `pagetest${tag}`]);
     await pool.query(`INSERT INTO bi_suppressions (identifier, email, channel, reason) VALUES ($1, $1, 'email', 'unsubscribe')`, [`bravo-${tag}@x.test`]);
-    const r = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest&sort=full_name:asc&page=1&pageSize=2`).set("Authorization", `Bearer ${tok}`);
+    const r = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest${tag}&sort=full_name:asc&page=1&pageSize=2`).set("Authorization", `Bearer ${tok}`);
     expect(r.status).toBe(200);
-    expect(r.body.total).toBeGreaterThanOrEqual(3);
+    expect(r.body.total).toBe(3);
     const mine = r.body.data.filter((c: any) => String(c.full_name).endsWith(tag));
     expect(mine.map((c: any) => c.full_name)).toEqual([`Alpha ${tag}`, `Bravo ${tag}`]);
     expect(mine[1]).toMatchObject({ marketing_contact: false, marketing_block: "unsubscribed" });
-    const p2 = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest&sort=full_name:asc&page=2&pageSize=2`).set("Authorization", `Bearer ${tok}`);
+    const p2 = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest${tag}&sort=full_name:asc&page=2&pageSize=2`).set("Authorization", `Bearer ${tok}`);
     expect(p2.body.data.some((c: any) => c.full_name === `Charlie ${tag}`)).toBe(true);
     await pool.query(`DELETE FROM bi_suppressions WHERE email = $1`, [`bravo-${tag}@x.test`]);
+  });
+});
+
+describe.skipIf(!HAS_DB)("BI_SERVER_LINKS_FILTER_v1", () => {
+  it("finds contacts with no company and companies with no people", async () => {
+    const { pool } = await import("../db");
+    const { requireAuth } = await import("../platform/auth");
+    const { default: crm } = await import("../routes/biCrmRoutes");
+    const a = express(); a.use(express.json()); a.use("/api/v1/bi", requireAuth, crm);
+    const tok = jwt.sign({ staffUserId: "staff-77", role: "admin" }, process.env.JWT_SECRET as string);
+    const co = await pool.query(`INSERT INTO bi_companies (legal_name, tags) VALUES ($1, ARRAY[$2]) RETURNING id`, [`Lonely Co ${tag}`, `linktest${tag}`]);
+    await pool.query(`INSERT INTO bi_contacts (full_name, tags) VALUES ($1, ARRAY[$2])`, [`Solo ${tag}`, `linktest${tag}`]);
+    const c = await request(a).get(`/api/v1/bi/crm/contacts?tags=linktest${tag}&links=no_company`).set("Authorization", `Bearer ${tok}`);
+    expect(c.body.data.map((x: any) => x.full_name)).toContain(`Solo ${tag}`);
+    const k = await request(a).get(`/api/v1/bi/crm/companies?tags=linktest${tag}&links=no_people`).set("Authorization", `Bearer ${tok}`);
+    expect(k.body.data.map((x: any) => x.id)).toContain(co.rows[0].id);
+    const act = await request(a).get(`/api/v1/bi/crm/contacts?tags=linktest${tag}&links=no_activity`).set("Authorization", `Bearer ${tok}`);
+    expect(act.status).toBe(200);
+    const deals = await request(a).get(`/api/v1/bi/crm/companies?tags=linktest${tag}&links=no_deals`).set("Authorization", `Bearer ${tok}`);
+    expect(deals.status).toBe(200);
   });
 });
