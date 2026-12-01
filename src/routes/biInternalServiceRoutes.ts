@@ -95,6 +95,32 @@ router.get("/outreach/contacts/:id", async (req: Request, res: Response) => {
 //   GET  /engagement/digest?owner=<BF user id>                         -> { ok, digest }
 //   GET  /engagement/owners                                            -> { ok, owners }
 //   GET  /engagement/leaks?days=7                                      -> { ok, leaks }
+// BI_SERVER_EMAIL_CONTACTS_v1 - what BF-Server finds in the staff mailboxes (src/services/crm/emailContacts.ts).
+//   POST /email/sent      { mode: off|work|all, recipients: [{ address, name }], subject, body, at, message_id, staff_user_id, staff_name }
+//                         -> { ok, created, logged }
+//   POST /email/signature { address, name, body } -> { ok, changed }
+router.post("/email/sent", async (req: Request, res: Response) => {
+  try {
+    const { logSentEmail } = await import("../services/crm/emailContacts");
+    const b = req.body ?? {};
+    const mode = b.mode === "off" || b.mode === "all" ? b.mode : "work";
+    const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+    const r = await logSentEmail(pool, { mode, recipients: Array.isArray(b.recipients) ? b.recipients.slice(0, 50) : [], subject: str(b.subject),
+      body: typeof b.body === "string" ? b.body.slice(0, 200_000) : null, at: str(b.at), message_id: str(b.message_id),
+      staff_user_id: str(b.staff_user_id), staff_name: str(b.staff_name) });
+    res.json({ ok: true, ...r });
+  } catch (err) { res.status(500).json({ ok: false, error: "email_sent_failed", requestId: logHiddenError(req, err, "email_sent_failed") }); }
+});
+router.post("/email/signature", async (req: Request, res: Response) => {
+  try {
+    const { enrichFromSignature } = await import("../services/crm/emailContacts");
+    const address = String(req.body?.address ?? "").trim().toLowerCase();
+    if (!EMAIL_RE.test(address)) return res.status(400).json({ ok: false, error: "address_required" });
+    const changed = await enrichFromSignature(pool, { address, name: req.body?.name ?? null }, String(req.body?.body ?? "").slice(0, 200_000));
+    res.json({ ok: true, changed });
+  } catch (err) { res.status(500).json({ ok: false, error: "email_signature_failed", requestId: logHiddenError(req, err, "email_signature_failed") }); }
+});
+
 router.post("/engagement/reply", async (req: Request, res: Response) => {
   try {
     const { contactIdsByEmail, recordReply } = await import("../services/engagement/engagement");
