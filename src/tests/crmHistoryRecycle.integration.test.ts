@@ -57,3 +57,24 @@ describe.skipIf(!HAS_DB)("BI CRM history, recycle bin and import matching", () =
     expect(row).toMatchObject({ full_name: `Hugh O’Donnell ${tag}`, email: `hugh-${tag}@acme.test`, title: "Owner" });
   });
 });
+
+describe.skipIf(!HAS_DB)("BI_SERVER_CRM_LIST_SPEED_v1 contact list paging", () => {
+  it("returns the page in sort order with the marketing columns and the total", async () => {
+    const { pool } = await import("../db");
+    const { requireAuth } = await import("../platform/auth");
+    const { default: crm } = await import("../routes/biCrmRoutes");
+    const a = express(); a.use(express.json()); a.use("/api/v1/bi", requireAuth, crm);
+    const tok = jwt.sign({ staffUserId: "staff-77", role: "admin" }, process.env.JWT_SECRET as string);
+    for (const n of ["Alpha", "Bravo", "Charlie"]) await pool.query(`INSERT INTO bi_contacts (full_name, email, tags) VALUES ($1, $2, ARRAY['pagetest'])`, [`${n} ${tag}`, `${n.toLowerCase()}-${tag}@x.test`]);
+    await pool.query(`INSERT INTO bi_suppressions (identifier, email, channel, reason) VALUES ($1, $1, 'email', 'unsubscribe')`, [`bravo-${tag}@x.test`]);
+    const r = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest&sort=full_name:asc&page=1&pageSize=2`).set("Authorization", `Bearer ${tok}`);
+    expect(r.status).toBe(200);
+    expect(r.body.total).toBeGreaterThanOrEqual(3);
+    const mine = r.body.data.filter((c: any) => String(c.full_name).endsWith(tag));
+    expect(mine.map((c: any) => c.full_name)).toEqual([`Alpha ${tag}`, `Bravo ${tag}`]);
+    expect(mine[1]).toMatchObject({ marketing_contact: false, marketing_block: "unsubscribed" });
+    const p2 = await request(a).get(`/api/v1/bi/crm/contacts?tags=pagetest&sort=full_name:asc&page=2&pageSize=2`).set("Authorization", `Bearer ${tok}`);
+    expect(p2.body.data.some((c: any) => c.full_name === `Charlie ${tag}`)).toBe(true);
+    await pool.query(`DELETE FROM bi_suppressions WHERE email = $1`, [`bravo-${tag}@x.test`]);
+  });
+});
