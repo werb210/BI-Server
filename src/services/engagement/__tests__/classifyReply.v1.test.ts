@@ -17,3 +17,14 @@ describe("classifyReply", () => {
     expect(classifyReply("RE: x", "Yes please\n\nOn Mon, Andrew wrote:\n> are you interested?")).toBe("other");
   });
 });
+
+describe("BF_SERVER_REPLY_STOP_UNSUBSCRIBE_v1", () => {
+  it("treats a reply that is just STOP (with a signature) as an unsubscribe", () => {
+    expect(classifyReply("Re: Where the details come from", "STOP\n\nBest Regards\nEdward DeAngelis\nCEO")).toBe("unsubscribe");
+    expect(classifyReply("Re: hi", "Unsubscribe.")).toBe("unsubscribe");
+    expect(classifyReply("Re: hi", "Remove me")).toBe("unsubscribe");
+  });
+  it("does not treat a sentence that starts with stop as an unsubscribe", () => {
+    expect(classifyReply("Re: hi", "Stop by our office next week, we'd love to chat")).not.toBe("unsubscribe");
+  });
+});
