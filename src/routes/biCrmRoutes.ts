@@ -187,7 +187,20 @@ router.get("/crm/contacts", async (req, res) => {
     }
   }
 
+  // BI_SERVER_CRM_LIST_SPEED_v1 (2026-12-01) - pick the page's contacts first (cheap: filter, sort, offset), then work out
+  // the marketing columns for those rows only. Before, the suppression look-ups ran for every row up to the page, so
+  // page 5 of 500 took over 10 s and timed out, and a full export of the contacts never finished.
+  const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const sql = `
+    WITH page AS (
+      SELECT c.id, row_number() OVER (ORDER BY ${sortCol} ${sortDir} NULLS LAST, c.created_at DESC) AS rn
+        FROM bi_contacts c
+        LEFT JOIN bi_companies co ON co.id = c.company_id
+       ${whereSql}
+       ORDER BY ${sortCol} ${sortDir} NULLS LAST, c.created_at DESC
+       LIMIT ${pageSize}
+      OFFSET ${offset}
+    )
     SELECT c.id,
            c.full_name,
            c.first_name,
@@ -205,19 +218,16 @@ router.get("/crm/contacts", async (req, res) => {
            ${CONTACT_MARKETING_SQL} AS marketing_contact,
            ${CONTACT_MARKETING_REASON_SQL} AS marketing_block,
            c.created_at
-      FROM bi_contacts c
+      FROM page p
+      JOIN bi_contacts c ON c.id = p.id
       LEFT JOIN bi_companies co ON co.id = c.company_id
-     ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY ${sortCol} ${sortDir} NULLS LAST, c.created_at DESC
-     LIMIT ${pageSize}
-     OFFSET ${offset}
+     ORDER BY p.rn
   `;
   try {
-    const r = await pool.query(sql, params);
     // BI_SERVER_BLOCK_v411_CRM_LIST_TOTAL_v1 — return total row count so the
-    // portal can paginate (100/page) instead of capping at the default page.
-    const countSql = `SELECT COUNT(*)::int AS total FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
-    const cr = await pool.query(countSql, params);
+    // portal can paginate (100/page) instead of capping at the default page. Run beside the page query.
+    const countSql = `SELECT COUNT(*)::int AS total FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id ${whereSql}`;
+    const [r, cr] = await Promise.all([pool.query(sql, params), pool.query(countSql, params)]);
     return res.status(200).json({ status: "ok", data: r.rows, total: cr.rows[0]?.total ?? r.rows.length, page, pageSize });
   } catch (err: any) {
     logger.error({ err }, "bi_crm_contacts_list_failed");
