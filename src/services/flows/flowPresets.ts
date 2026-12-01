@@ -30,6 +30,9 @@ const US_M: Mkt = {
   disclose: "Boreal Risk Management is the marketing and technology partner of PGI America Ltd. (PGicover) for U.S. lenders, banks and brokers. Boreal Risk Management is not a licensed insurance producer or broker and does not sell, quote or bind insurance. Applications, underwriting and policies are handled by PGI America Ltd. U.S. quotes open January 1, 2027; policies can start from March 1, 2027.",
 };
 const small = (t: string) => `<p style="font-size:12px;color:#64748b">${t}</p>`;
+// BI_SERVER_LENDER_BROKER_QUESTION_v1 (Todd 2026-12-01) - the lender follow-ups also ask whether the lender takes broker
+// deals and how; replies fill the lender directory (accepts_broker_deals / broker_submission) for the Keystone search.
+const BROKER_Q = "One quick question, separate from the above: does {{company}} take deals from commercial loan brokers? If so, how should a broker send one in (email, a portal or a broker agreement)? A one-line reply is plenty.";
 const WHAT = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss if the business becomes insolvent.";
 
 function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
@@ -43,7 +46,7 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       a(cta), sign, small(m.disclose)) },
     n2: { subject: "Personal guarantees can be insured", body: p(hi,
       `One line: business owners can insure the personal guarantee they sign. ${m.live ? `${m.broker} arranges it.` : `In the US, ${m.broker} opens quotes on January 1, 2027, and we help lenders get set up before then.`}`,
-      a(cta), sign, small(m.disclose)) },
+      BROKER_Q, a(cta), sign, small(m.disclose)) },
     n3: { subject: "Letting borrowers know", body: p(hi,
       "If a borrower asks whether a personal guarantee can be insured, the answer is yes. The lender's only part is to make borrowers aware the option exists; it is optional and separate from your credit decision.",
       a(cta), sign, small(m.disclose)) },
@@ -52,7 +55,7 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       a(cta), sign, small(m.disclose)) },
     o1: { subject: "Where the details come from", body: p(hi,
       `Thanks for opening my note. The offer, the program details and the conditions all come from ${m.broker}${m.live ? ", the licensed broker, not from us. We make introductions only." : " We are its marketing and technology partner for U.S. lenders and banks, and we help you get set up."}`,
-      a(cta), sign, small(m.disclose)) },
+      BROKER_Q, a(cta), sign, small(m.disclose)) },
     o2: { subject: "What it is, in one paragraph", body: p(hi,
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
       a(cta), sign, small(m.disclose)) },

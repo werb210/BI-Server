@@ -27,3 +27,16 @@ describe("US lender link", () => {
     expect(FLOW_PRESETS.find((f) => f.key === "lender_us")?.link_url).toBe("https://www.boreal.insure/us-lenders#how");
   });
 });
+
+describe("BI_SERVER_LENDER_BROKER_QUESTION_v1", () => {
+  it("asks lenders (not brokers) whether they take broker deals in both follow-ups", async () => {
+    const { presetByKey } = await import("../flowPresets");
+    for (const k of ["lender_us", "lender_ca"]) {
+      const e = presetByKey(k)!.emails;
+      expect(e.o1.body).toContain("commercial loan brokers");
+      expect(e.n2.body).toContain("commercial loan brokers");
+      expect(e.e1.body).not.toContain("commercial loan brokers");
+    }
+    expect(presetByKey("broker_us")!.emails.o1.body).not.toContain("commercial loan brokers");
+  });
+});
