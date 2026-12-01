@@ -1,0 +1,59 @@
+// BI_SERVER_CRM_HISTORY_RECYCLE_v1 / BI_SERVER_IMPORT_SMART_MATCH_v1 - field history, Recently deleted and smarter
+// import matching, on the real schema. Skips itself without a database (the unit job).
+import { afterAll, describe, expect, it } from "vitest";
+import express from "express";
+import request from "supertest";
+import jwt from "jsonwebtoken";
+
+const HAS_DB = Boolean(process.env.DATABASE_URL);
+const tag = "hr" + Math.floor(Math.random() * 1e9);
+
+describe.skipIf(!HAS_DB)("BI CRM history, recycle bin and import matching", () => {
+  const token = () => jwt.sign({ staffUserId: "staff-77", role: "admin", capabilities: ["marketing:outreach"] }, process.env.JWT_SECRET as string);
+  async function app() {
+    const { requireAuth } = await import("../platform/auth");
+    const { default: history } = await import("../routes/biCrmHistoryRoutes");
+    const { default: crm } = await import("../routes/biCrmRoutes");
+    const { default: imports } = await import("../routes/biListImportRoutes");
+    const a = express(); a.use(express.json());
+    a.use("/api/v1/bi", requireAuth, history, crm, imports);
+    return a;
+  }
+  const auth = { Authorization: `Bearer ${token()}` };
+
+  afterAll(async () => {
+    const { pool } = await import("../db");
+    await pool.query(`DELETE FROM bi_contacts WHERE full_name LIKE $1`, [`%${tag}%`]).catch((e) => console.warn("cleanup", String(e)));
+    await pool.query(`DELETE FROM bi_companies WHERE legal_name LIKE $1`, [`%${tag}%`]).catch((e) => console.warn("cleanup", String(e)));
+  });
+
+  it("records who changed a field and restores a deleted contact", async () => {
+    const { pool } = await import("../db");
+    const a = await app();
+    const c = await pool.query(`INSERT INTO bi_contacts (full_name, email) VALUES ($1, $2) RETURNING id`, [`Jane ${tag}`, `jane-${tag}@x.test`]);
+    const id = c.rows[0].id;
+    expect((await request(a).patch(`/api/v1/bi/crm/contacts/${id}`).set(auth).send({ title: "CFO" })).status).toBe(200);
+    const h = await request(a).get(`/api/v1/bi/crm/contacts/${id}/history`).set(auth);
+    expect(h.body.history).toEqual(expect.arrayContaining([expect.objectContaining({ field: "title", new_value: "CFO", changed_by: "staff-77", source: "staff" })]));
+    expect((await request(a).delete(`/api/v1/bi/crm/contacts/${id}`).set(auth)).status).toBe(200);
+    const bin = await request(a).get(`/api/v1/bi/crm/recycle-bin`).set(auth);
+    const rec = bin.body.records.find((r: any) => r.record_id === id);
+    expect(rec).toMatchObject({ entity: "contact", label: `Jane ${tag}`, deleted_by: "staff-77", days_left: 30 });
+    expect((await request(a).post(`/api/v1/bi/crm/recycle-bin/${rec.id}/restore`).set(auth)).body).toEqual({ result: "restored" });
+    expect((await pool.query(`SELECT title FROM bi_contacts WHERE id = $1`, [id])).rows[0].title).toBe("CFO");
+  });
+
+  it("matches O'Donnell to O’Donnell at Acme Inc. / ACME and keeps the name and email on file", async () => {
+    const { pool } = await import("../db");
+    const co = await pool.query(`INSERT INTO bi_companies (legal_name) VALUES ($1) RETURNING id`, [`Acme ${tag} Inc.`]);
+    const ct = await pool.query(`INSERT INTO bi_contacts (full_name, email, company_id) VALUES ($1, $2, $3) RETURNING id`, [`Hugh O’Donnell ${tag}`, `hugh-${tag}@acme.test`, co.rows[0].id]);
+    const r = await request(await app()).post(`/api/v1/bi/crm/list-import`).set(auth).send({
+      companies: [{ name: `ACME ${tag}` }],
+      contacts: [{ name: `Hugh O'Donnell ${tag}`, email: `hodonnell-${tag}@gmail.test`, company_name: `ACME ${tag}`, job_title: "Owner" }],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ companies_updated: 1, companies_created: 0, contacts_updated: 1, contacts_created: 0, contacts_matched_loosely: 1 });
+    const row = (await pool.query(`SELECT full_name, email, title FROM bi_contacts WHERE id = $1`, [ct.rows[0].id])).rows[0];
+    expect(row).toMatchObject({ full_name: `Hugh O’Donnell ${tag}`, email: `hugh-${tag}@acme.test`, title: "Owner" });
+  });
+});

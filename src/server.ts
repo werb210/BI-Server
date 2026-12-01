@@ -36,6 +36,7 @@ import { pgiRegisterPublicRouter, pgiRegisterStaffRouter } from "./routes/biPgiR
 import biAuthRoutes, { biAppApplicantRoutes } from "./routes/biAuthRoutes";
 import biCommissionRoutes from "./routes/biCommissionRoutes";
 import biCrmRoutes from "./routes/biCrmRoutes";
+import biCrmHistoryRoutes from "./routes/biCrmHistoryRoutes"; // BI_SERVER_CRM_HISTORY_RECYCLE_v1
 import biContactAnalyticsRoutes from "./routes/biContactAnalyticsRoutes"; // BI_SERVER_CONTACT_ANALYTICS_v271
 import biCompaniesFromBfRoutes from "./routes/biCompaniesFromBfRoutes"; // BI_SERVER_BLOCK_v418_COMPANIES_BY_IDS_FROM_BF
 import biMarketingRoutes from "./routes/biMarketingRoutes";
@@ -354,6 +355,7 @@ app.use("/api/v1/bi/commissions", requireAuth, biCommissionRoutes);
 // /api/v1/bi/crm doubled the prefix to /api/v1/bi/crm/crm/*.
 // BF-portal calls /api/v1/bi/crm/contacts and friends; mount at /api/v1/bi
 // so the absolute URL matches the router's path.
+app.use("/api/v1/bi", requireAuth, biCrmHistoryRoutes); // BI_SERVER_CRM_HISTORY_RECYCLE_v1
 app.use("/api/v1/bi", requireAuth, biCrmRoutes);
 app.use("/api/v1/bi", requireAuth, biCompanyActivityRoutes); // BI_SERVER_v789 [89] staff-only per route
 app.use("/api/v1/bi", requireAuth, biContactMergeRoutes); // BI_SERVER_v789 [90] staff-only per route

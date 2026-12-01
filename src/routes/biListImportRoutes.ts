@@ -5,6 +5,7 @@
 // them, links each person to their company, and can be run again with a richer copy of the same list: a company is
 // matched by name, a person by email, or by name and company while they have no email on file.
 // Records only: nothing is emailed, texted, enrolled or given a consent basis here.
+import { actorFrom, actorParams } from "../lib/crmActor"; // BI_SERVER_CRM_HISTORY_RECYCLE_v1
 import express, { type Request, type Response } from "express";
 import { pool } from "../db";
 import { requireAuth } from "../platform/auth";
@@ -62,7 +63,7 @@ router.post("/crm/list-import", requireAuth, async (req: Request, res: Response)
   if (companies.length > LIST_IMPORT_MAX || contacts.length > LIST_IMPORT_MAX) return res.status(400).json({ ok: false, error: "too_many_rows", max: LIST_IMPORT_MAX });
   const actor = ((req as any).user ?? {}) as { staffUserId?: string; name?: string };
   const ownerId = typeof actor.staffUserId === "string" ? actor.staffUserId : null;
-  const out = { ok: true, companies_created: 0, companies_updated: 0, contacts_created: 0, contacts_updated: 0, skipped: 0, errors: [] as Array<{ kind: string; name: string; error: string }> };
+  const out = { ok: true, companies_created: 0, companies_updated: 0, contacts_created: 0, contacts_updated: 0, contacts_matched_loosely: 0, skipped: 0, errors: [] as Array<{ kind: string; name: string; error: string }> };
   const fail = (kind: string, name: string, error: string) => { out.skipped++; if (out.errors.length < 200) out.errors.push({ kind, name, error }); };
 
   for (const r of companies) {
@@ -77,7 +78,13 @@ router.post("/crm/list-import", requireAuth, async (req: Request, res: Response)
       const custom = listCustom(r.custom_fields);
       const vals = [name, text(r.website), phone, text(r.industry, 200), text(r.address_city ?? r.city, 120), text(r.address_state ?? r.province, 120), text(r.address_zip, 40),
         text(r.address_street), country(r.address_country ?? r.country), text(r.domain, 200), staff, kind, tags, JSON.stringify(custom ?? {})];
-      const found = await pool.query<{ id: string }>(`SELECT id FROM bi_companies WHERE lower(legal_name) = lower($1) LIMIT 1`, [name]);
+      // BI_SERVER_IMPORT_SMART_MATCH_v1 (Todd 2026-12-01, HubSpot parity) - "Acme Inc." and "ACME" (or the same web
+      // domain) are one company.
+      const found = await pool.query<{ id: string }>(
+        `SELECT id FROM bi_companies
+          WHERE bf_norm_company(legal_name) = bf_norm_company($1) AND bf_norm_company($1) <> ''
+             OR ($2::text IS NOT NULL AND lower(COALESCE(domain, '')) = lower($2))
+          ORDER BY (lower(legal_name) = lower($1)) DESC, created_at LIMIT 1`, [name, text(r.domain, 200)]);
       if (found.rows[0]) {
         await pool.query(
           `UPDATE bi_companies SET website = COALESCE($2, website), phone = COALESCE($3, phone), industry = COALESCE($4, industry), city = COALESCE($5, city),
@@ -85,7 +92,8 @@ router.post("/crm/list-import", requireAuth, async (req: Request, res: Response)
               domain = COALESCE($10, domain), employees = COALESCE($11, employees), kind = COALESCE($12, kind),
               tags = (SELECT ARRAY(SELECT DISTINCT unnest(COALESCE(bi_companies.tags, '{}'::text[]) || $13::text[]))),
               custom_fields = COALESCE(custom_fields, '{}'::jsonb) || $14::jsonb, updated_at = NOW()
-            WHERE lower(legal_name) = lower($1)`, vals);
+             FROM ${actorFrom(16)}
+            WHERE bi_companies.id = $15::uuid AND $1::text IS NOT NULL`, [...vals, found.rows[0].id, ...actorParams(req, "import")]);
         out.companies_updated++;
       } else {
         await pool.query(
@@ -116,7 +124,9 @@ router.post("/crm/list-import", requireAuth, async (req: Request, res: Response)
       const companyName = text(r.company_name, 300);
       let companyId: string | null = null;
       if (companyName) {
-        const co = await pool.query<{ id: string }>(`SELECT id FROM bi_companies WHERE lower(legal_name) = lower($1) LIMIT 1`, [companyName]);
+        const co = await pool.query<{ id: string }>(
+          `SELECT id FROM bi_companies WHERE bf_norm_company(legal_name) = bf_norm_company($1) AND bf_norm_company($1) <> ''
+            ORDER BY (lower(legal_name) = lower($1)) DESC, created_at LIMIT 1`, [companyName]); // BI_SERVER_IMPORT_SMART_MATCH_v1
         companyId = co.rows[0]?.id ?? null;
       }
       const main = listPhone(r.phone);
@@ -127,26 +137,43 @@ router.post("/crm/list-import", requireAuth, async (req: Request, res: Response)
       const parts = noPerson ? [] : fullName.split(/\s+/);
       const noteLines = [text(r.notes, 4000), main?.extension ? `Extension ${main.extension}` : null].filter(Boolean).join("\n") || null;
 
+      // BI_SERVER_IMPORT_SMART_MATCH_v1 - email first; then the same person (name ignoring apostrophes, accents and
+      // punctuation) at the same company; then the same phone (last 10 digits) with a matching name. On a loose match the
+      // name and email already on file are kept.
       let existing = email ? (await pool.query<{ id: string }>(`SELECT id FROM bi_contacts WHERE lower(email) = lower($1) LIMIT 1`, [email])).rows[0] : undefined;
-      if (!existing && companyName) {
+      let loose = false;
+      if (!existing && companyName && !noPerson) {
         existing = (await pool.query<{ id: string }>(
           `SELECT c.id FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id
-            WHERE COALESCE(c.email, '') = '' AND lower(trim(c.full_name)) = lower($1)
-              AND (lower(COALESCE(co.legal_name, '')) = lower($2) OR lower(COALESCE(c.organization_name, '')) = lower($2)) LIMIT 1`, [fullName, companyName])).rows[0];
+            WHERE bf_norm_person(c.full_name) = bf_norm_person($1) AND bf_norm_person($1) <> ''
+              AND (bf_norm_company(COALESCE(co.legal_name, '')) = bf_norm_company($2) OR bf_norm_company(COALESCE(c.organization_name, '')) = bf_norm_company($2))
+            ORDER BY c.created_at LIMIT 1`, [fullName, companyName])).rows[0];
+        loose = Boolean(existing);
       }
+      const digits = String(main?.number ?? mobile?.number ?? "").replace(/\D/g, "").slice(-10);
+      if (!existing && digits.length === 10 && !noPerson) {
+        existing = (await pool.query<{ id: string }>(
+          `SELECT id FROM bi_contacts
+            WHERE right(regexp_replace(COALESCE(phone_e164, ''), '\D', '', 'g'), 10) = $1 AND bf_same_person_name(full_name, $2)
+            ORDER BY created_at LIMIT 1`, [digits, fullName])).rows[0];
+        loose = Boolean(existing);
+      }
+      if (loose) out.contacts_matched_loosely++;
       const vals = [fullName, email, main?.number ?? mobile?.number ?? null, companyId, cleaned.title, noteLines, tags, JSON.stringify(custom ?? {}),
         companyName, text(r.address_city, 120), text(r.address_state, 120), country(r.address_country), JSON.stringify(numbers)];
       let contactId: string;
       if (existing) {
         contactId = existing.id;
         await pool.query(
-          `UPDATE bi_contacts SET full_name = CASE WHEN $15::boolean THEN full_name ELSE $2 END, email = COALESCE($3, email), phone_e164 = COALESCE($4, phone_e164), company_id = COALESCE($5, company_id),
+          `UPDATE bi_contacts SET full_name = CASE WHEN $15::boolean OR $16::boolean THEN full_name ELSE $2 END,
+              email = CASE WHEN $16::boolean THEN COALESCE(email, $3) ELSE COALESCE($3, email) END, phone_e164 = COALESCE($4, phone_e164), company_id = COALESCE($5, company_id),
               title = COALESCE($6, title), notes = COALESCE(notes, $7),
               tags = (SELECT ARRAY(SELECT DISTINCT unnest(COALESCE(bi_contacts.tags, '{}'::text[]) || $8::text[]))),
               custom_fields = COALESCE(custom_fields, '{}'::jsonb) || $9::jsonb, organization_name = COALESCE($10, organization_name),
               city = COALESCE($11, city), state = COALESCE($12, state), country = COALESCE($13, country),
               phone_numbers = CASE WHEN jsonb_array_length($14::jsonb) > 0 THEN $14::jsonb ELSE phone_numbers END, updated_at = NOW()
-            WHERE id = $1`, [contactId, ...vals, noPerson]);
+             FROM ${actorFrom(17)}
+            WHERE bi_contacts.id = $1`, [contactId, ...vals, noPerson, loose, ...actorParams(req, "import")]);
         out.contacts_updated++;
       } else {
         const ins = await pool.query<{ id: string }>(
