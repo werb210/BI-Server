@@ -33,13 +33,13 @@ describe("v404 BI CRM bulk endpoints", () => {
   });
 
   it("contacts bulk-delete deletes the given ids", async () => {
-    queryMock.mockImplementation(answerBySql([[/DELETE FROM bi_contacts WHERE/, { rows: [], rowCount: 2 }]], { rows: [], rowCount: 0 })); // BI_SERVER_v914_PARTIAL_BULK_DELETE - deleted is the real row count
+    queryMock.mockImplementation(answerBySql([[/DELETE FROM bi_contacts USING .* WHERE/, { rows: [], rowCount: 2 }]], { rows: [], rowCount: 0 })); // BI_SERVER_v914_PARTIAL_BULK_DELETE - deleted is the real row count
     const r = await post("/crm/contacts/bulk-delete", { ids: IDS });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ ok: true, deleted: 2 });
-    const del = callsMatching(queryMock, /DELETE FROM bi_contacts WHERE id = ANY\(\$1::uuid\[\]\)/);
+    const del = callsMatching(queryMock, /DELETE FROM bi_contacts USING .* WHERE bi_contacts\.id = ANY\(\$1::uuid\[\]\)/);
     expect(del).toHaveLength(1);
-    expect(del[0]![1]).toEqual([IDS]);
+    expect(del[0]![1]).toEqual([IDS, "staff-1", "staff"]); // + who deleted them (Recently deleted)
   });
 
   it("contacts bulk-tag adds a lowercased tag", async () => {
@@ -55,7 +55,7 @@ describe("v404 BI CRM bulk endpoints", () => {
     expect(r.status).toBe(200);
     expect(r.body.ok).toBe(true);
     expect(r.body.skipped).toEqual([]); // BI_SERVER_v914_PARTIAL_BULK_DELETE
-    expect(callsMatching(queryMock, /DELETE FROM bi_companies WHERE id = ANY\(\$1::uuid\[\]\)/)).toHaveLength(1);
+    expect(callsMatching(queryMock, /DELETE FROM bi_companies USING .* WHERE bi_companies\.id = ANY\(\$1::uuid\[\]\)/)).toHaveLength(1);
   });
 
   it("companies bulk-tag adds the tag", async () => {
@@ -68,12 +68,12 @@ describe("v404 BI CRM bulk endpoints", () => {
   it("contacts on an application are kept and reported", async () => { // BI_SERVER_v914_PARTIAL_BULK_DELETE
     queryMock.mockImplementation(answerBySql([
       [/FROM bi_contacts c\s+WHERE c.id = ANY/, { rows: [{ id: IDS[0], name: "Jane Applicant" }] }],
-      [/DELETE FROM bi_contacts WHERE/, { rows: [], rowCount: 1 }],
+      [/DELETE FROM bi_contacts USING .* WHERE/, { rows: [], rowCount: 1 }],
     ], { rows: [], rowCount: 0 }));
     const r = await post("/crm/contacts/bulk-delete", { ids: IDS });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ deleted: 1, skipped: [{ id: IDS[0], name: "Jane Applicant", reason: "linked to an application" }] });
-    expect(callsMatching(queryMock, /DELETE FROM bi_contacts WHERE/)[0]![1]).toEqual([[IDS[1]]]);
+    expect(callsMatching(queryMock, /DELETE FROM bi_contacts USING .* WHERE/)[0]![1]![0]).toEqual([IDS[1]]); // + the actor and change source
   });
 
   it("bulk endpoints reject an empty id list", async () => {

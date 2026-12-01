@@ -13,6 +13,7 @@ import { redactActivityRows } from "../lib/crmActivityInput";
 import { suppressContacts, suppressCompanies } from "../services/biCrmSuppression"; // BI_SERVER_BLOCK_v820b_CRM_DELETE_SUPPRESSION
 import { SYSTEM_TAGS, parseTagFilter, untaggedSql } from "../services/crmUnify/tags"; // BI_SERVER_v856_CRM_UNIFY
 import { reachFilterSql } from "../services/crm/reachFilter"; // BI_SERVER_CRM_REACH_FILTER_v1
+import { actorFrom, actorParams } from "../lib/crmActor"; // BI_SERVER_CRM_HISTORY_RECYCLE_v1
 
 const router = Router();
 const pool = sharedPool /* BI_SERVER_ONE_POOL_v718 */;
@@ -361,11 +362,11 @@ router.patch("/crm/contacts/:id", async (req, res) => {
     return res.json({ ok: true, no_op: true });
   }
   sets.push(`updated_at = NOW()`);
-  params.push(id);
+  params.push(id, ...actorParams(req)); // BI_SERVER_CRM_HISTORY_RECYCLE_v1 - who changed it
 
   try {
     const r = await pool.query(
-      `UPDATE bi_contacts SET ${sets.join(", ")} WHERE id = $${i} RETURNING id`,
+      `UPDATE bi_contacts SET ${sets.join(", ")} FROM ${actorFrom(i + 1)} WHERE bi_contacts.id = $${i} RETURNING bi_contacts.id`,
       params,
     );
     if (!r.rows[0]) return res.status(404).json({ error: "not_found" });
@@ -393,8 +394,8 @@ router.delete("/crm/contacts/:id", async (req, res) => {
   try {
     await suppressContacts(pool, [id]); // BI_SERVER_BLOCK_v820b_CRM_DELETE_SUPPRESSION
     const r = await pool.query(
-      `DELETE FROM bi_contacts WHERE id = $1 RETURNING id`,
-      [id],
+      `DELETE FROM bi_contacts USING ${actorFrom(2)} WHERE bi_contacts.id = $1 RETURNING bi_contacts.id`,
+      [id, ...actorParams(req)], // BI_SERVER_CRM_HISTORY_RECYCLE_v1 - kept 30 days in Recently deleted
     );
     if (!r.rows[0]) return res.status(404).json({ error: "not_found" });
     return res.json({ ok: true });
@@ -419,8 +420,10 @@ router.delete("/crm/companies/:id", requireAuth, requireStaffOrAdmin, async (req
   if (!id) return res.status(400).json({ error: "id_required" });
   try {
     // Contacts outlive their company: detach rather than delete people.
+    // BI_SERVER_CRM_HISTORY_RECYCLE_v1 - the delete itself unlinks the contacts (ON DELETE SET NULL is recorded so a
+    // restore links them back); the explicit unlink stays for databases without that foreign key.
+    const r = await pool.query(`DELETE FROM bi_companies USING ${actorFrom(2)} WHERE bi_companies.id = $1 RETURNING bi_companies.id`, [id, ...actorParams(req)]);
     await pool.query(`UPDATE bi_contacts SET company_id = NULL WHERE company_id = $1`, [id]);
-    const r = await pool.query(`DELETE FROM bi_companies WHERE id = $1 RETURNING id`, [id]);
     if (!r.rows[0]) return res.status(404).json({ error: "not_found" });
     return res.json({ ok: true });
   } catch (err: any) {
@@ -438,8 +441,8 @@ router.post("/crm/companies/bulk-delete", requireAuth, requireStaffOrAdmin, asyn
     const plan = await planCompanyDelete(pool, ids);
     if (!plan.deletable.length) return res.status(409).json({ error: "fk_protected", protectedIds: plan.skipped.map((x) => x.id), skipped: plan.skipped });
     await suppressCompanies(pool, plan.deletable); // BI_SERVER_BLOCK_v820b_CRM_DELETE_SUPPRESSION
+    const r = await pool.query(`DELETE FROM bi_companies USING ${actorFrom(2)} WHERE bi_companies.id = ANY($1::uuid[]) RETURNING bi_companies.id`, [plan.deletable, ...actorParams(req)]); // BI_SERVER_CRM_HISTORY_RECYCLE_v1
     await pool.query(`UPDATE bi_contacts SET company_id = NULL WHERE company_id = ANY($1::uuid[])`, [plan.deletable]);
-    const r = await pool.query(`DELETE FROM bi_companies WHERE id = ANY($1::uuid[]) RETURNING id`, [plan.deletable]);
     return res.json({ ok: true, deleted: r.rowCount ?? 0, requested: ids.length, protectedIds: plan.skipped.map((x) => x.id), skipped: plan.skipped });
   } catch (err: any) {
     logger.error({ err, count: ids.length }, "bi_crm_company_bulk_delete_failed");
@@ -774,10 +777,10 @@ router.patch("/crm/companies/:id", async (req, res) => {
   if (sets.length === 0) {
     return res.json({ ok: true, no_op: true });
   }
-  params.push(id);
+  params.push(id, ...actorParams(req)); // BI_SERVER_CRM_HISTORY_RECYCLE_v1
   try {
     const r = await pool.query(
-      `UPDATE bi_companies SET ${sets.join(", ")} WHERE id = $${i} RETURNING id`,
+      `UPDATE bi_companies SET ${sets.join(", ")} FROM ${actorFrom(i + 1)} WHERE bi_companies.id = $${i} RETURNING bi_companies.id`,
       params,
     );
     if (!r.rows[0]) return res.status(404).json({ error: "not_found" });
@@ -878,7 +881,7 @@ router.post("/crm/contacts/bulk-delete", async (req, res) => {
     if (!plan.deletable.length) return res.status(409).json({ error: "fk_protected", protectedIds: plan.skipped.map((x) => x.id), skipped: plan.skipped });
     await suppressContacts(pool, plan.deletable); // BI_SERVER_BLOCK_v820b_CRM_DELETE_SUPPRESSION
     await clearContactSendHistory(pool, plan.deletable);
-    const out = await pool.query(`DELETE FROM bi_contacts WHERE id = ANY($1::uuid[])`, [plan.deletable]);
+    const out = await pool.query(`DELETE FROM bi_contacts USING ${actorFrom(2)} WHERE bi_contacts.id = ANY($1::uuid[])`, [plan.deletable, ...actorParams(req)]); // BI_SERVER_CRM_HISTORY_RECYCLE_v1
     return res.json({ ok: true, deleted: out.rowCount ?? 0, protectedIds: plan.skipped.map((x) => x.id), skipped: plan.skipped });
   } catch (err: any) {
     logger.error({ err, count: ids.length }, "bi_crm_contact_bulk_delete_failed");
