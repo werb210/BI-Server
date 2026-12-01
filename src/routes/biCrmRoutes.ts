@@ -14,6 +14,7 @@ import { suppressContacts, suppressCompanies } from "../services/biCrmSuppressio
 import { SYSTEM_TAGS, parseTagFilter, untaggedSql } from "../services/crmUnify/tags"; // BI_SERVER_v856_CRM_UNIFY
 import { reachFilterSql } from "../services/crm/reachFilter"; // BI_SERVER_CRM_REACH_FILTER_v1
 import { actorFrom, actorParams } from "../lib/crmActor"; // BI_SERVER_CRM_HISTORY_RECYCLE_v1
+import { linksFilterSql } from "../services/crm/linksFilter"; // BI_SERVER_LINKS_FILTER_v1
 
 const router = Router();
 const pool = sharedPool /* BI_SERVER_ONE_POOL_v718 */;
@@ -164,6 +165,8 @@ router.get("/crm/contacts", async (req, res) => {
   // BI_SERVER_CRM_REACH_FILTER_v1 (Todd 2026-11-29) - ?reach=email|no_email|phone_only|no_phone|missing_either|neither.
   const reachSql = reachFilterSql(typeof req.query.reach === "string" ? req.query.reach : "", "c.email", "c.phone_e164");
   if (reachSql) where.push(reachSql);
+  const linksSql = linksFilterSql("contact", req.query.links, "c"); // BI_SERVER_LINKS_FILTER_v1
+  if (linksSql) where.push(linksSql);
   const tagsQueryRaw = typeof req.query.tags === "string" ? req.query.tags : "";
   if (tagsQueryRaw) {
     // BI_SERVER_BLOCK_v349_VIEWBY — multi-select (any-of) plus "__none__" = untagged.
@@ -606,6 +609,8 @@ router.get("/crm/companies", async (req, res) => {
     }
     where.push(`(${ors.join(" OR ")})`);
   }
+  const coLinks = linksFilterSql("company", req.query.links, "bi_companies"); // BI_SERVER_LINKS_FILTER_v1
+  if (coLinks) where.push(coLinks);
 
   const sql = `
     SELECT id,
