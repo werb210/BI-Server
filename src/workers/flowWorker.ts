@@ -15,7 +15,7 @@ import { pgiMarketingHeld } from "../lib/pgiMarketingHold";
 import { loadAttachments, type FlowAttachment } from "../services/flows/flowAttachments";
 import { createTask } from "./marketingWorker";
 import { addRunningAudiences } from "../services/flows/flowAudience"; // BI_SERVER_FLOWS_AUTO_ADD_v1
-import { intakeUrl, syncRegister } from "../services/pgiRegister/register"; // BI_SERVER_PGI_REGISTER_v1
+import { intakeToken, intakeUrl, syncRegister } from "../services/pgiRegister/register"; // BI_SERVER_PGI_REGISTER_v1
 import { recordReply } from "../services/engagement/engagement"; // BI_SERVER_ENGAGEMENT_v1
 
 type Db = Pick<Pool, "query"> | Pick<PoolClient, "query">;
@@ -339,7 +339,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
     const merge = {
       first_name: greetingName(row.first_name, full, row.organization_name), // BI_SERVER_PERSON_NAMES_v1 - never "Hi Dir." or "Hi (general"
       full_name: full, name: full, company: String(row.organization_name ?? "").trim() || "your firm",
-      link: String(row.link_url ?? ""), booking_link: String(row.booking_url ?? ""), email: to,
+      link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)), // BI_SERVER_PGI_REGISTER_v1 - {{intake_link}}: the partner intake, made out to this person
     };
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
@@ -512,4 +512,16 @@ export function startFlowWorker(pool: Pool = defaultPool as unknown as Pool): vo
   if (!sendgridConfigured()) logger.warn("flow.worker: SendGrid is not configured; flows will not send");
   timer = setInterval(() => { void tick(pool); }, 60_000);
   timer.unref();
+}
+
+// BI_SERVER_QUICK_PARTNER_SIGNUP_v1 - our own pages pass ?t= on to the partner sign-up, so a reader who clicks through
+// finds the form filled in and the sign-up is credited to them. Other sites' links are left alone.
+export function withSignupToken(url: string, contactId: string): string {
+  if (!url || !contactId) return url;
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)boreal\.insure$/i.test(u.hostname) || u.searchParams.has("t")) return url;
+    u.searchParams.set("t", intakeToken(contactId));
+    return u.toString();
+  } catch { return url; }
 }
