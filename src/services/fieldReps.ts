@@ -112,7 +112,8 @@ export type FollowUpDeps = {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const firstName = (full: string | null) => (full ?? "").trim().split(/\s+/)[0] ?? "";
 // BI_SERVER_PGI_COMPLIANCE_v1 (2026-11-19) - no figures, no lender benefit: PGI's notice. Reps meet US lenders and brokers.
-export const REP_PGI_LINE = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss from an insolvency event. In the United States it will be arranged by PGI America Ltd. and is not yet available; we will let you know when it is. Boreal Risk Management makes introductions only and does not sell insurance.";
+// BI_SERVER_PGICOVER_WORDING_v1 (Craig, 2026-12-03) - PGicover by name; capped "if a lender enforces the guarantee".
+export const REP_PGI_LINE = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss if a lender enforces the guarantee. In the United States it will be offered by PGicover (PGI America Ltd., the licensed broker) and is not yet available; we will let you know when it is. Boreal Risk Management makes introductions only and does not sell insurance.";
 export const MAIL_ADDRESS = "Boreal Risk Management, 450 Sparling Crt SW, Edmonton, AB T6X 1G9, Canada";
 
 /** The email a new contact gets: what PGI is, the information page, and how to book a call. */
