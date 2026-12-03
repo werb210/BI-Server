@@ -34,6 +34,7 @@
     "express": "^4.22.3",
     "express-async-errors": "^3.1.1",
     "express-rate-limit": "^7.5.1",
+    "geoip-country": "5.0.202611180441",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "mammoth": "^1.12.0",
@@ -81,7 +82,10 @@
     "source-map-js": "^1.2.2",
     "body-parser": "^1.20.9",
     "follow-redirects": "^1.16.1",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "geoip-country": {
+      "ip-address": "10.7.7"
+    }
   },
   "x-v859": "BI_SERVER_v859_DEP_SECURITY"
 }

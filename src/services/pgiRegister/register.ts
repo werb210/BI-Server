@@ -201,6 +201,9 @@ export function cleanAnswers(b: any) {
     },
     submitter: person(x.submitter),
     attest: x.attest === true, consent: x.consent === true,
+    // BI_SERVER_PGICOVER_WORDING_v1 - the US lender sign-up's optional text-message consent, kept with its exact wording.
+    sms_consent: x.sms_consent === true, sms_consent_text: x.sms_consent === true ? s(x.sms_consent_text, 600) : "",
+    source: s(x.source, 40),
   };
 }
 export type IntakeAnswers = ReturnType<typeof cleanAnswers>;
