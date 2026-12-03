@@ -82,7 +82,10 @@
     "source-map-js": "^1.2.2",
     "body-parser": "^1.20.9",
     "follow-redirects": "^1.16.1",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "geoip-country": {
+      "ip-address": "10.7.7"
+    }
   },
   "x-v859": "BI_SERVER_v859_DEP_SECURITY"
 }
