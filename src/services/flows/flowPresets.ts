@@ -30,8 +30,11 @@ const CA_M: Mkt = {
 };
 const US_M: Mkt = {
   legal: "PGI America Ltd.", live: false, rateLine: "",
-  disclose: "Boreal Risk Management is not a licensed insurance producer or broker and does not sell, quote or bind insurance. In the United States, PGicover is offered by PGI America Ltd., the licensed broker, which handles applications, underwriting and policies. U.S. quotes open January 1, 2027; policies can start from March 1, 2027.",
+  // BI_SERVER_PGICOVER_WORDING_v1 (Todd 2026-12-03) - the shorter US small print until the agreement is signed; the
+  // after-signing version is US_DISCLOSE_AFTER_AGREEMENT (not used until PGicover approves it and the agreement is signed).
+  disclose: "PGicover is offered in the United States by PGI America Ltd., a licensed insurance broker. Boreal Risk Management makes introductions only and does not sell insurance. U.S. quotes open January 1, 2027.",
 };
+export const US_DISCLOSE_AFTER_AGREEMENT = "Boreal Risk Management is the marketing and technology partner of PGicover for U.S. lenders, banks and brokers. PGicover is offered by PGI America Ltd., a licensed insurance broker.";
 const small = (t: string) => `<p style="font-size:12px;color:#64748b">${t}</p>`;
 const WHAT = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss if a lender enforces the guarantee.";
 const usAvail = (who: string) => `In the United States the program is run by ${BRAND}. Quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management helps ${who} get set up.`;

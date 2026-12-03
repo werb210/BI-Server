@@ -118,6 +118,7 @@ import biContactMergeRoutes from "./routes/biContactMergeRoutes"; // BI_SERVER_v
 // BI_PGI_ALIGNMENT_v56
 import biAdminLenderRoutes from "./routes/biAdminLenderRoutes";
 import biContactFormRoutes from "./routes/biContactFormRoutes";
+import publicGeoRoutes from "./routes/publicGeoRoutes"; // BI_SERVER_SITE_GEO_v1
 import { fieldPublicRouter, fieldStaffRouter, startFieldFollowUpJob } from "./routes/biFieldRepRoutes"; // BI_SERVER_FIELD_REPS_v1
 import biNaicsRoutes from "./routes/biNaicsRoutes";
 import biScoreRoutes from "./routes/biScoreRoutes";
@@ -417,6 +418,7 @@ app.use("/api/v1/bi/applications/:id/notes", requireAuth, biNotesRoutes);
 app.use("/api/v1/bi", requireAuth, biAdminLenderRoutes);
 app.use("/api/v1/bi", requireAuth, fieldStaffRouter); // BI_SERVER_FIELD_REPS_v1 - staff: reps and their contacts
 app.use("/api/v1", biContactFormRoutes);  // public — no auth
+app.use("/api/v1", biCors, publicGeoRoutes); // BI_SERVER_SITE_GEO_v1 - public: which side of boreal.insure a visitor sees
 app.use("/api/v1", biCors, fieldPublicRouter); // BI_SERVER_FIELD_REPS_v1 - the rep's page (PIN), email-open tracking
 
 app.use(errorHandler);
