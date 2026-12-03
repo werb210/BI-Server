@@ -192,3 +192,20 @@ describe("the US lenders quick lead", () => {
     expect((await request(app()).post("/api/v1/crm/lead").set("X-Forwarded-For", freshIp()).send({ name: "Pat", email: "pat@firstsample.example" })).status).toBe(400);
   });
 });
+
+// BI_SERVER_PGICOVER_WORDING_v1 - US brokers join a list; the tag keeps them out of the broker email flows.
+describe("US broker list sign-up", () => {
+  it("tags list members pgi_broker_list_us (not broker...) and keeps text consent only with a phone", async () => {
+    const { mirrorToContact } = await import("../../services/crmMirrorService");
+    const m = mirrorToContact as unknown as ReturnType<typeof vi.fn>;
+    m.mockClear();
+    const a = app();
+    expect((await lead(a, freshIp(), { source: "us_broker_list", name: "Pat", email: "pat@firm.com", phone: "+15125550142", sms_consent: true, sms_consent_text: "I agree..." })).status).toBe(200);
+    const tags = m.mock.calls[0][0].extra_tags as string[];
+    expect(tags).toEqual(["contact_form", "pgi_broker_list_us", "sms_consent"]);
+    expect(tags.some((t) => t.startsWith("broker"))).toBe(false);
+    m.mockClear();
+    expect((await lead(a, freshIp(), { source: "us_broker_list", email: "lee@firm.com", sms_consent: true })).status).toBe(200);
+    expect(m.mock.calls[0][0].extra_tags).toEqual(["contact_form", "pgi_broker_list_us"]);
+  });
+});
