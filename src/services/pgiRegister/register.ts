@@ -3,6 +3,7 @@
 //
 // A lender or bank firm goes on the register the first time one of its people really engages: a real click (bank
 // scanner clicks are already dropped), a reply, a booked call, a meeting, a demo, or opening or sending the intake.
+// Meeting a lender or bank person at one of our marketing events also registers the firm.
 // Being emailed alone does not register a firm. The register date is frozen when the firm goes on.
 // Brokers are left off until Todd settles the broker arrangement with Craig.
 import crypto from "node:crypto";
@@ -24,6 +25,14 @@ export async function syncRegister(db: Db): Promise<number> {
            JOIN bi_field_reps r ON r.id = f.rep_id
            JOIN bi_contacts c ON c.id = f.contact_id
           WHERE c.company_id IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') <> 'broker'
+            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
+         UNION ALL
+         -- BI_SERVER_MARKETING_EVENTS_v1 - a lender or bank person met at one of our events; brokers stay off.
+         SELECT c.company_id, m.met_at, 'met at ' || ev.name, ev.rep_id
+           FROM bi_marketing_event_contacts m
+           JOIN bi_marketing_events ev ON ev.id = m.event_id
+           JOIN bi_contacts c ON c.id = m.contact_id
+          WHERE c.company_id IS NOT NULL AND m.audience IN ('lender', 'bank')
             AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
          UNION ALL
          SELECT c.company_id, x.at, x.reason, NULL::uuid

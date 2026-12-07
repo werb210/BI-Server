@@ -33,6 +33,7 @@ import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
 import { pgiRegisterPublicRouter, pgiRegisterStaffRouter } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
+import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
 import biAuthRoutes, { biAppApplicantRoutes } from "./routes/biAuthRoutes";
 import biCommissionRoutes from "./routes/biCommissionRoutes";
 import biCrmRoutes from "./routes/biCrmRoutes";
@@ -366,6 +367,7 @@ app.use("/api/v1/bi", requireAuth, biContactMergeRoutes); // BI_SERVER_v789 [90]
 app.use("/api/v1/bi", requireAuth, biContactAnalyticsRoutes); // BI_SERVER_CONTACT_ANALYTICS_v271
 app.use("/api/v1/bi", requireAuth, biEngagementRoutes); // BI_SERVER_ENGAGEMENT_v1 - PGI outreach tracking
 app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter); // BI_SERVER_PGI_REGISTER_v1 - register of firms we introduced
+app.use("/api/v1/bi", requireAuth, marketingEventsRouter); // BI_SERVER_MARKETING_EVENTS_v1 - events Tony works, people met, follow-ups
 app.use("/api/v1/bi", requireAuth, biFlowRoutes); // BI_SERVER_EMAIL_FLOWS_v1 - email flows (open / click decides the next email)
 app.use("/api/v1/bi", requireAuth, biCustomFieldsRoutes); // BI_SERVER_CUSTOM_FIELDS_v1 - staff; Admins change fields
 app.use("/api/v1/bi", requireAuth, biLeadScoresRoutes); // BI_SERVER_LEAD_SCORES_v1
