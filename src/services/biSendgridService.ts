@@ -1,3 +1,4 @@
+import { recordIntegrationError } from "./integrationErrors/record"; // BI_SERVER_INTEGRATION_ERRORS_v1
 import sgMail from "@sendgrid/mail";
 
 export interface SendgridMessage {
@@ -106,7 +107,16 @@ export async function sendBiMarketingEmail(message: SendgridMessage): Promise<Se
     // BI_SERVER_BRM_UNSUBSCRIBE_GROUP_v1 - the group's link replaces SendGrid's account-wide one.
     ...(group ? { asm: { groupId: group }, trackingSettings: { subscriptionTracking: { enable: false } } } : {}),
   });
-  const [response] = await Promise.race([request, timeout]);
-  if (response.statusCode !== 202) throw new Error(`SendGrid returned ${response.statusCode}`);
+  let response: { statusCode: number };
+  try {
+    [response] = await Promise.race([request, timeout]);
+  } catch (err) {
+    void recordIntegrationError({ service: "sendgrid", kind: "send_failed", message: err instanceof Error ? err.message : String(err), target: Array.isArray(message.to) ? message.to.join(", ") : String(message.to), context: { subject: message.subject } });
+    throw err;
+  }
+  if (response.statusCode !== 202) {
+    void recordIntegrationError({ service: "sendgrid", kind: "send_failed", message: `SendGrid returned ${response.statusCode}`, target: Array.isArray(message.to) ? message.to.join(", ") : String(message.to), context: { subject: message.subject } });
+    throw new Error(`SendGrid returned ${response.statusCode}`);
+  }
   return { status: "accepted", statusCode: response.statusCode };
 }
