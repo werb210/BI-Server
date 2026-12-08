@@ -24,6 +24,7 @@ import { ensureLenderActive, lenderContactIdFromClaims } from "../services/lende
 import { lenderIdempotency, LENDER_APPLICATION_CREATE_ROUTE } from "../services/lenderIdempotency";
 import { sniffFileType, ALLOWED_UPLOAD_EXTS } from "../lib/fileSniff";
 import { logger } from "../platform/logger";
+import { createQuickLenderApplication, isQuickLenderBody } from "../services/lenderQuickApplication"; // BI_SERVER_LENDER_QUICK_FORM_v1
 const router = Router();
 
 // BI_SERVER_BLOCK_BI_ROUND7_LENDER_DOCS_v1
@@ -153,6 +154,11 @@ function normalizeLenderBody(input: any): { flat: Record<string, any>; declarati
 }
 
 router.post("/lender/applications", authLender, lenderRateLimit, /* v236 */ lenderIdempotency(LENDER_APPLICATION_CREATE_ROUTE, (req: any) => req.lenderId), async (req: any, res) => {
+  // BI_SERVER_LENDER_QUICK_FORM_v1 - API-key callers can send the "Get Started" questions (form "pgi_quick_v1").
+  if (isQuickLenderBody(req.body)) {
+    const out = await createQuickLenderApplication({ lenderId: String(req.lenderId), lenderUserId: req.lenderUserId ?? null, demoClaim: req.lenderIsDemo === true || req.lenderKeyMode === "test", body: req.body });
+    return res.status(out.status).json(out.body);
+  }
   const norm = normalizeLenderBody(req.body ?? {});
   const b = norm.flat;
   // BI_SERVER_BLOCK_v362_LEGACY_SUNSET_AND_STUB_GUARD_v1

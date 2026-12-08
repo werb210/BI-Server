@@ -81,7 +81,8 @@
     "source-map-js": "^1.2.2",
     "body-parser": "^1.20.9",
     "follow-redirects": "^1.16.1",
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "unzipper": "0.12.5"
   },
   "x-v859": "BI_SERVER_v859_DEP_SECURITY"
 }

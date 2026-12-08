@@ -14,19 +14,19 @@ const SPEC = {
     version: "2.0.0",
     description:
       "Submit Personal Guarantee Insurance (PGI) applications programmatically.\n\n" +
-      "**JSON over HTTPS. Bearer-key auth.** Pre-Approval Score returned synchronously on submit.\n\n" +
-      "### Eligibility (carrier rules)\n" +
-      "- **United States** — `business.country` = `\"US\"`, `business.province` = two-letter state. PGI limit up to **$5,000,000** per guarantor; at most **90%** of the loan if secured, **70%** if unsecured. Loan types: `Commercial Mortgage`, `Other Secured Loan`, `Unsecured Loan`. US quotes open January 1, 2027.\n" +
-      "- **Canada** — `business.country` = `\"CA\"` (default); not Quebec. Loan **$50,000**–**$1,000,000** CAD; PGI limit at most **80%** of the loan. Loan types: `Commercial Mortgage` or `Other Secured Loan`.\n" +
-      "- **Government ID type** — one of `Passport`, `National ID`, `Driving Licence`, `Other`.\n\n" +
-      "### What's required\n" +
-      "14 carrier form_data fields (split across `guarantor` / `business` / `loan`), the 11 `declarations`, " +
-      "and 5 required documents (plus 2 more if the business is under 3 years old). " +
-      "Internal Pre-Approval Score fields (`financials.*`) are accepted but not carrier-required; include them " +
-      "to speed up our underwriting.\n\n" +
-      "### v1 → v2 migration\n" +
-      "Flat-shape payloads (v1) are still accepted with a `Deprecation: true` HTTP header. New " +
-      "integrations should use the nested v2 shape documented here. v1 will be sunset 2026-12-31.",
+      "**JSON over HTTPS. Bearer-key auth.**\n\n" +
+      // BI_SERVER_LENDER_QUICK_FORM_v1 (Todd 2026-12-08) - the API takes the same questions as the online application.
+      "### The application\n" +
+      "Send `\"form\": \"pgi_quick_v1\"` with the same questions as the online application (`QuickApplicationSubmit`): " +
+      "loan and personal guarantee amounts, secured or unsecured, the business (country, legal name, operating address, EIN or BN, " +
+      "NAICS code, month revenue started), the loan (purpose, guarantee signed yet, other guarantors, fixed or variable rate) " +
+      "and the guarantor (name, email, mobile number). The lender is taken from your API key. Then upload the 5 loan documents.\n\n" +
+      "### Eligibility\n" +
+      "- Loan **$50,000**–**$5,000,000**; personal guarantee **$50,000**–**$1,000,000** and no more than the loan; covered up to **80%** of the guarantee.\n" +
+      "- `country` is `\"US\"` or `\"CA\"`; Canadian businesses in Quebec are not eligible.\n" +
+      "- `naics_code` must be an approved 6-digit NAICS code.\n\n" +
+      "### Earlier shape\n" +
+      "Integrations built on the nested shape (`ApplicationSubmit`: guarantor / business / loan / declarations) are still accepted.",
     contact: { name: "Boreal Risk Management", url: "https://boreal.insure/lender/api" },
   },
   servers: [
@@ -187,6 +187,36 @@ const SPEC = {
           co_guarantors: [],
         },
       },
+      QuickApplicationSubmit: {
+        type: "object",
+        description: "BI_SERVER_LENDER_QUICK_FORM_v1 - the same questions as the online application.",
+        required: ["form", "loan_amount", "guarantee_amount", "loan_type", "country", "company_name", "business_address", "naics_code", "revenue_start", "loan_purpose", "pg_signed", "other_guarantors", "rate_type", "guarantor_name", "guarantor_email", "guarantor_phone"],
+        properties: {
+          form: { type: "string", enum: ["pgi_quick_v1"] },
+          loan_amount: { type: "number", minimum: 50000, maximum: 5000000 },
+          guarantee_amount: { type: "number", minimum: 50000, maximum: 1000000, description: "The personal guarantee. No more than the loan; covered up to 80%." },
+          loan_type: { type: "string", enum: ["secured", "unsecured"] },
+          country: { type: "string", enum: ["US", "CA"] },
+          company_name: { type: "string", description: "Legal name of the business, exactly as on the loan documents." },
+          business_address: { type: "string", description: "Business operating address." },
+          business_number: { type: "string", nullable: true, description: "EIN (US) or BN (Canada). Optional, but highly recommended." },
+          naics_code: { type: "string", pattern: "^\\d{6}$", description: "Approved 6-digit NAICS code." },
+          revenue_start: { type: "string", pattern: "^\\d{4}-(0[1-9]|1[0-2])$", description: "Month and year the business started generating revenue (YYYY-MM)." },
+          loan_purpose: { type: "string", enum: ["Working Capital", "Acquisition", "Expansion", "Equipment Purchase", "Real Estate", "Refinance", "Other"] },
+          pg_signed: { type: "boolean", description: "Has the guarantor signed the personal guarantee yet?" },
+          other_guarantors: { type: "boolean", description: "Are there other guarantors on this loan?" },
+          rate_type: { type: "string", enum: ["fixed", "variable"] },
+          guarantor_name: { type: "string", description: "Guarantor's full legal name." },
+          guarantor_email: { type: "string", format: "email" },
+          guarantor_phone: { type: "string", description: "Guarantor's mobile number, E.164 (e.g. +15125550142). We contact the guarantor to confirm the application." },
+        },
+        example: {
+          form: "pgi_quick_v1", loan_amount: 2000000, guarantee_amount: 1000000, loan_type: "secured", country: "US",
+          company_name: "Lone Star Commercial Builders LLC", business_address: "789 Congress Avenue, Austin, TX 78701", business_number: "12-3456789",
+          naics_code: "236220", revenue_start: "2019-03", loan_purpose: "Expansion", pg_signed: false, other_guarantors: false, rate_type: "fixed",
+          guarantor_name: "Sarah Chen", guarantor_email: "sarah.chen@example.com", guarantor_phone: "+15125550142",
+        },
+      },
       ApplicationResponse: {
         type: "object",
         properties: {
@@ -232,16 +262,15 @@ const SPEC = {
   paths: {
     "/api/v1/lender/applications": {
       post: {
-        summary: "Submit a new PGI application (carrier-aligned v2)",
+        summary: "Submit a new PGI application",
         operationId: "submitApplication",
         description:
-          "Validates against the carrier schema (14 form_data fields + 11 declarations) and forwards to PGI. " +
-          "On success, the response includes the carrier's application_id once acked. Legacy flat-shape v1 payloads " +
-          "are still accepted but return a `Deprecation: true` header; migrate to the v2 nested shape documented here.",
-        requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ApplicationSubmit" } } } },
+          "Send the same questions as the online application (`QuickApplicationSubmit`, `form: \"pgi_quick_v1\"`). " +
+          "The guarantor is contacted to confirm the application before it goes further. The earlier nested shape (`ApplicationSubmit`) is still accepted.",
+        requestBody: { required: true, content: { "application/json": { schema: { oneOf: [{ $ref: "#/components/schemas/QuickApplicationSubmit" }, { $ref: "#/components/schemas/ApplicationSubmit" }] } } } },
         responses: {
-          "201": { description: "Created. Application persisted + forwarded to carrier.", content: { "application/json": { schema: { $ref: "#/components/schemas/ApplicationResponse" } } } },
-          "400": { description: "Validation failed (one or more carrier-required fields missing/invalid).", content: { "application/json": { schema: { $ref: "#/components/schemas/ValidationError" } } } },
+          "201": { description: "Created.", content: { "application/json": { schema: { $ref: "#/components/schemas/ApplicationResponse" } } } },
+          "400": { description: "Validation failed (one or more required fields missing or invalid).", content: { "application/json": { schema: { $ref: "#/components/schemas/ValidationError" } } } },
           "401": { description: "Missing or invalid API key." },
           "422": { description: "Pre-Approval Score declined — refer to `score_id` for our internal reason." },
           "429": { description: "Rate limited (per API key)." },
