@@ -84,9 +84,10 @@ describe("v355 — OpenAPI v2 carrier alignment", () => {
     // BI_SERVER_US_SWEEP_v23 - the carrier now writes United States business, so
     // "Canada only" is no longer true and the spec must not tell lenders it is.
     expect(src).not.toMatch(/Canada only/);
-    expect(src).toMatch(/\*\*United States\*\*/);
+    // BI_SERVER_LENDER_QUICK_FORM_v1 - the same eligibility as the online application.
+    expect(src).toMatch(/`\\"US\\"` or `\\"CA\\"`/);
     expect(src).toMatch(/5,000,000/);
-    expect(src).toMatch(/not Quebec/);
+    expect(src).toMatch(/Quebec are not eligible/);
     expect(src).toMatch(/50,000/);
     expect(src).toMatch(/1,000,000/);
     expect(src).toMatch(/80%/);

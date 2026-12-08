@@ -16,6 +16,7 @@ import { getStorage } from "../lib/storage";
 // BI_SERVER_BLOCK_v273_PUBLIC_UPLOAD_OCR_v1
 import { runOcrForDocument } from "../services/ocrRunner";
 import { checkRegion, isSupportedCountry, isValidPostalCode } from "../services/regions"; // BI_SERVER_US_APPLICATIONS_v21
+import { checkQuickAnswers } from "../lib/validation/quickAnswers"; // BI_SERVER_LENDER_QUICK_FORM_v1
 import { ipRateLimit } from "../lib/ipRateLimit"; // BI_SERVER_v789_PUBLIC_RATE_LIMITS
 import { sniffFileType } from "../lib/fileSniff"; // BI_SERVER_v789_FILE_SNIFF
 import { normalizeE164 } from "../util/phoneE164";
@@ -919,9 +920,7 @@ router.get("/applications/:publicId/documents", publicApplicationLimiter, async 
 // phone code; the phone on the application is the verified one. No score call: PGI's new form does not ask for the
 // financial figures the old score needed.
 export const QUICK_APPLY_SOURCE = "pgi_quick_apply";
-const QUICK_LOAN_TYPES = new Set(["secured", "unsecured"]);
-const QUICK_MIN = 50_000, QUICK_LOAN_MAX = 5_000_000, QUICK_GUARANTEE_MAX = 1_000_000, QUICK_COVER_SHARE = 0.8;
-const QUICK_PURPOSES = new Set(["Working Capital", "Acquisition", "Expansion", "Equipment Purchase", "Real Estate", "Refinance", "Other"]);
+// BI_SERVER_LENDER_QUICK_FORM_v1 - the answers are checked by lib/validation/quickAnswers (shared with the lender form).
 router.post("/applications/quick-apply", publicApplicationLimiter, async (req, res) => {
   let verifiedPhone: string | null = null;
   try {
@@ -935,45 +934,21 @@ router.post("/applications/quick-apply", publicApplicationLimiter, async (req, r
 
   const b = req.body ?? {};
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-  const issues: { field: string; message: string }[] = [];
-  const country = str(b.country).toUpperCase();
-  if (!isSupportedCountry(country)) issues.push({ field: "country", message: "choose USA or Canada" });
-  // PGI's step 1: loan $50,000-$5,000,000, personal guarantee $50,000-$1,000,000, covered up to 80% of the guarantee.
-  const loan = Number(b.loan_amount), guarantee = Number(b.guarantee_amount);
-  if (!Number.isFinite(loan) || loan < QUICK_MIN || loan > QUICK_LOAN_MAX) issues.push({ field: "loan_amount", message: "between $50,000 and $5,000,000" });
-  if (!Number.isFinite(guarantee) || guarantee < QUICK_MIN || guarantee > QUICK_GUARANTEE_MAX) issues.push({ field: "guarantee_amount", message: "between $50,000 and $1,000,000" });
-  else if (Number.isFinite(loan) && guarantee > loan) issues.push({ field: "guarantee_amount", message: "cannot be more than the loan" });
-  const loanType = str(b.loan_type).toLowerCase();
-  if (!QUICK_LOAN_TYPES.has(loanType)) issues.push({ field: "loan_type", message: "choose secured or unsecured" });
-  const company = str(b.company_name);
-  if (!company) issues.push({ field: "company_name", message: "required" });
-  const address = str(b.business_address);
-  if (!address) issues.push({ field: "business_address", message: "required" });
-  const naics = str(b.naics_code);
-  if (!/^\d{6}$/.test(naics)) issues.push({ field: "naics_code", message: "must be a 6-digit code" });
-  const revenueStart = str(b.revenue_start);
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(revenueStart)) issues.push({ field: "revenue_start", message: "must be YYYY-MM" });
-  const lender = str(b.lender_name);
-  if (!lender) issues.push({ field: "lender_name", message: "required" });
-  const purpose = str(b.loan_purpose);
-  if (!QUICK_PURPOSES.has(purpose)) issues.push({ field: "loan_purpose", message: "choose a purpose" });
-  for (const k of ["pg_signed", "other_guarantors"]) if (typeof b[k] !== "boolean") issues.push({ field: k, message: "answer yes or no" });
-  const rateType = str(b.rate_type).toLowerCase();
-  if (rateType !== "fixed" && rateType !== "variable") issues.push({ field: "rate_type", message: "choose fixed or variable" });
-  const name = str(b.guarantor_name);
-  if (!name) issues.push({ field: "guarantor_name", message: "required" });
-  const email = str(b.guarantor_email);
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) issues.push({ field: "guarantor_email", message: "enter a valid email" });
+  const checked = checkQuickAnswers(b, { mode: "applicant", verifiedPhone });
+  const issues = checked.issues;
   // BI_SERVER_QUICK_APPLY_CONSENT_v1 - Referral Partner Agreement s.9 (fee disclosure before referral) and s.10
   // (express written consent before sharing with PGI). Both must be accepted; the wording shown is kept with the
   // application as evidence.
   if (b.fee_disclosure_ack !== true) issues.push({ field: "fee_disclosure_ack", message: "please confirm you have read how Boreal Risk Management is paid" });
   if (b.consent_share_pgi !== true) issues.push({ field: "consent_share_pgi", message: "consent is needed to send your application to PGI Canada Ltd." });
-  if (issues.length) return res.status(400).json({ error: "validation_failed", issues });
+  if (issues.length || !checked.answers) return res.status(400).json({ error: "validation_failed", issues });
 
   // PGI's form: "Currently available in Canada, excluding Quebec."
-  if (country === "CA" && /(^|[\s,])(QC|Qu[eé]bec)([\s,]|$)/i.test(address)) return res.status(400).json({ error: "quebec_not_available", message: "Not available to Quebec businesses." });
-  const pg = Math.round(guarantee * QUICK_COVER_SHARE);
+  if (checked.quebec) return res.status(400).json({ error: "quebec_not_available", message: "Not available to Quebec businesses." });
+  const qa = checked.answers;
+  const { country, company_name: company, business_address: address, naics_code: naics, revenue_start: revenueStart, loan_purpose: purpose, guarantor_name: name, guarantor_email: email } = qa;
+  const loan = qa.loan_amount, guarantee = qa.guarantee_amount, loanType = qa.loan_type, lender = qa.lender_name, rateType = qa.rate_type;
+  const pg = qa.pgi_limit;
 
   const id = crypto.randomUUID();
   const publicId = generatePublicId();

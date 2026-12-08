@@ -22,6 +22,7 @@ import { loggedFallback } from "../lib/queryFallback.js"; // BI_SERVER_LOGGED_FA
 import { ensureLenderActive, lenderContactIdFromClaims } from "../services/lenderActiveCache";
 import { lenderIdempotency, LENDER_APPLICATION_CREATE_ROUTE } from "../services/lenderIdempotency";
 import { sniffFileType, ALLOWED_UPLOAD_EXTS } from "../lib/fileSniff";
+import { createQuickLenderApplication, isQuickLenderBody } from "../services/lenderQuickApplication"; // BI_SERVER_LENDER_QUICK_FORM_v1
 const router = express.Router();
 
 // BI_SERVER_v789_LENDER_UPLOAD_ALLOWLIST - same 7 carrier doc types as the
@@ -79,6 +80,16 @@ function nestedShapeOnly(req: Request, _res: Response, next: NextFunction) {
   }
   return next();
 }
+
+// BI_SERVER_LENDER_QUICK_FORM_v1 - the lender portal form now sends the "Get Started" questions (form "pgi_quick_v1").
+function quickShapeOnly(req: Request, _res: Response, next: NextFunction) {
+  return isQuickLenderBody(req.body) ? next() : next("route");
+}
+router.post("/api/v1/lender/applications", quickShapeOnly, lenderJwtAuth, lenderIdempotency(LENDER_APPLICATION_CREATE_ROUTE, (req) => getLenderId(req)), async (req: Request, res: Response) => {
+  const lenderId = getLenderId(req); if (!lenderId) return res.status(401).json({ error: "unauthorized", message: "Valid lender Bearer token required" });
+  const out = await createQuickLenderApplication({ lenderId, lenderUserId: getLenderUserId(req), demoClaim: getLenderIsDemo(req), body: req.body });
+  return res.status(out.status).json(out.body);
+});
 
 router.post("/api/v1/lender/applications", nestedShapeOnly, lenderJwtAuth, lenderIdempotency(LENDER_APPLICATION_CREATE_ROUTE, (req) => getLenderId(req)), async (req: Request, res: Response) => {
   const lenderId = getLenderId(req); if (!lenderId) return res.status(401).json({ error: "unauthorized", message: "Valid lender Bearer token required" });
