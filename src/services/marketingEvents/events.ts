@@ -38,6 +38,7 @@ export function addDays(iso: string, days: number): string {
 export type EventInput = {
   name?: unknown; kind?: unknown; status?: unknown; starts_on?: unknown; ends_on?: unknown; city?: unknown; region?: unknown;
   country?: unknown; venue?: unknown; website?: unknown; rep_id?: unknown; owner_name?: unknown; budget?: unknown; spent?: unknown;
+  linkedin_event_id?: unknown; linkedin_event_url?: unknown;
   goal?: unknown; notes?: unknown;
 };
 
@@ -68,6 +69,9 @@ export function cleanEvent(b: EventInput, partial: boolean): { fields: Record<st
   if (fields.starts_on && fields.ends_on && String(fields.ends_on) < String(fields.starts_on)) problems.ends_on = "The end date is before the start date.";
   for (const k of ["city", "region", "country", "venue", "website", "owner_name"] as const) if (has(k)) fields[k] = txt(b[k], 200);
   for (const k of ["goal", "notes"] as const) if (has(k)) fields[k] = txt(b[k], 5000);
+  // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1 - set by the portal after it publishes the event on LinkedIn.
+  if (has("linkedin_event_id")) fields.linkedin_event_id = typeof b.linkedin_event_id === "string" && /^\d{1,30}$/.test(b.linkedin_event_id.trim()) ? b.linkedin_event_id.trim() : null;
+  if (has("linkedin_event_url")) fields.linkedin_event_url = typeof b.linkedin_event_url === "string" && /^https:\/\/(www\.)?linkedin\.com\//.test(b.linkedin_event_url.trim()) ? b.linkedin_event_url.trim().slice(0, 300) : null;
   if (has("rep_id")) fields.rep_id = typeof b.rep_id === "string" && /^[0-9a-f-]{36}$/i.test(b.rep_id) ? b.rep_id : null;
   if (has("budget")) fields.budget_cents = cents(b.budget);
   if (has("spent")) fields.spent_cents = cents(b.spent);
