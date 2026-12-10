@@ -132,6 +132,29 @@ router.patch("/flows/:id", wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// BI_SERVER_FLOW_CATCH_UP_v1 - set (or clear with an empty subject) the flow's one-time catch-up email. It goes once,
+// while the flow runs, to people who had the first email before now. Admins only.
+router.post("/flows/:id/catch-up", wrap(async (req, res) => {
+  if (!adminOnly(req, res)) return;
+  if (!UUID.test(String(req.params.id))) return res.status(404).json({ ok: false, error: "not_found" });
+  const b = req.body ?? {};
+  const subject = String(b.subject ?? "").trim().slice(0, 200);
+  const body = String(b.body ?? "").trim().slice(0, 20_000);
+  if (!subject) {
+    await pool.query(`UPDATE bi_flows SET emails = emails - 'x1', updated_at = now() WHERE id = $1`, [req.params.id]);
+    return res.json({ ok: true, cleared: true });
+  }
+  if (!body) return res.status(400).json({ ok: false, error: "empty_email", message: "The catch-up email needs a message." });
+  // "before" defaults to now; it can be set earlier (e.g. when the attachments were added to the first email).
+  const asked = b.before ? new Date(String(b.before)) : null;
+  const before = asked && !Number.isNaN(asked.getTime()) && asked.getTime() <= Date.now() ? asked : new Date();
+  const x1 = { subject, body, attachments: cleanAttachmentIds(b.attachments), before: before.toISOString() };
+  const r = await pool.query(`UPDATE bi_flows SET emails = jsonb_set(coalesce(emails, '{}'::jsonb), '{x1}', $2::jsonb), updated_at = now() WHERE id = $1 AND status <> 'archived'`, [req.params.id, JSON.stringify(x1)]);
+  if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
+  const n = await pool.query(`SELECT count(*)::int AS n FROM bi_flow_members WHERE flow_id = $1 AND status IN ('active', 'done') AND first_sent_at IS NOT NULL`, [req.params.id]);
+  res.json({ ok: true, will_receive: n.rows[0]?.n ?? 0, before: x1.before });
+}));
+
 // BI_SERVER_PGI_COMPLIANCE_v1 - put a flow's emails and link back to its ready-made wording (used to reissue the
 // four flows after PGI Canada Ltd.'s notice of 2026-11-19). Admins only; the flow's status is not changed.
 router.post("/flows/:id/reset-copy", wrap(async (req, res) => {

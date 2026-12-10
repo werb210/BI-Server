@@ -461,6 +461,68 @@ export async function restartAwayMembers(db: Db, deps: FlowDeps, now: Date): Pro
   return restarted;
 }
 
+// BI_SERVER_FLOW_CATCH_UP_v1 (Todd 2026-12-10) - a flow can carry a one-time catch-up email (emails.x1, with "before":
+// the moment it was set). While the flow is running, it goes once to everyone who had the first email before then and
+// has not stopped (replied, unsubscribed, bounced) - for example PGicover's PDFs for people who got the first email
+// before the PDFs were attached. New people get the first email with the attachments instead, so they are left out.
+const CATCH_UP_PER_TICK = 40;
+export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ catch_up_sent: number; catch_up_failed: number }> {
+  const out = { catch_up_sent: 0, catch_up_failed: 0 };
+  if (!isSendableAt(now, FLOW_WINDOW)) return out;
+  const due = await db.query(
+    `SELECT m.id, m.flow_id, m.contact_id, m.email, m.round, f.name AS flow_name, f.emails->'x1' AS x1, f.from_name, f.reply_to,
+            f.link_url, f.booking_url, c.first_name, c.full_name, c.organization_name, c.email AS contact_email
+       FROM bi_flow_members m
+       JOIN bi_flows f ON f.id = m.flow_id AND f.status = 'active' AND f.emails ? 'x1'
+       LEFT JOIN bi_contacts c ON c.id = m.contact_id
+      WHERE m.status IN ('active', 'done') AND m.first_sent_at IS NOT NULL
+        AND m.first_sent_at < COALESCE(NULLIF(f.emails->'x1'->>'before', '')::timestamptz, now())
+        AND NOT EXISTS (SELECT 1 FROM bi_flow_catch_up_sends s WHERE s.member_id = m.id)
+      ORDER BY m.first_sent_at LIMIT ${CATCH_UP_PER_TICK}`,
+  );
+  for (const row of due.rows) {
+    const x1 = row.x1 ?? {};
+    const claim = await db.query(`INSERT INTO bi_flow_catch_up_sends (member_id, flow_id) VALUES ($1, $2) ON CONFLICT (member_id) DO NOTHING RETURNING member_id`, [row.id, row.flow_id]);
+    if (!claim.rowCount) continue;
+    const done = (result: string, sent = false) => db.query(`UPDATE bi_flow_catch_up_sends SET result = $2, sent_at = CASE WHEN $3::boolean THEN now() ELSE sent_at END WHERE member_id = $1`, [row.id, result, sent]);
+    const to = String((Number(row.round ?? 1) >= 2 ? row.email : row.contact_email) ?? row.email ?? "").trim();
+    if (!x1.subject || !x1.body) { await done("no_wording"); continue; }
+    if (!to.includes("@")) { await done("no_email"); continue; }
+    if (await suppressed(db, row.contact_id, to)) { await done("unsubscribed_or_bounced"); continue; }
+    const full = String(row.full_name ?? "").trim();
+    const merge = {
+      first_name: greetingName(row.first_name, full, row.organization_name), full_name: full, name: full,
+      company: String(row.organization_name ?? "").trim() || "your firm",
+      link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
+      intake_link: intakeUrl(String(row.contact_id)),
+    };
+    const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
+    const html = withFooter(mergeFields(String(x1.body), merge), fromName);
+    try {
+      const files = Array.isArray(x1.attachments) && x1.attachments.length && deps.attachments ? await deps.attachments(x1.attachments) : [];
+      await deps.send({
+        to, subject: mergeFields(String(x1.subject), merge), html, text: htmlToText(html), fromName,
+        ...(files.length ? { attachments: files } : {}),
+        replyTo: String(row.reply_to ?? "").trim() || undefined,
+        customArgs: { job_id: `flow:${row.flow_id}:x1`, contact_id: String(row.contact_id) },
+      });
+    } catch (err) {
+      out.catch_up_failed += 1;
+      logger.warn({ memberId: row.id, err: (err as Error)?.message }, "flow.worker.catch_up_failed");
+      await done("send_failed");
+      continue;
+    }
+    await done("sent", true);
+    await db.query(
+      `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+       VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'email', 'sent', $2, $3::jsonb)`,
+      [row.contact_id, `${row.flow_name}: ${mergeFields(String(x1.subject), merge)}`.slice(0, 1000), JSON.stringify({ flow_id: row.flow_id, key: "x1" })],
+    ).catch((err: unknown) => logger.warn({ err: (err as Error)?.message, memberId: row.id }, "flow.worker.activity_failed"));
+    out.catch_up_sent += 1;
+  }
+  return out;
+}
+
 export async function runFlowTick(db: Db, deps: FlowDeps, now = new Date(), pollReplies = true): Promise<Record<string, number>> {
   if (pgiMarketingHeld()) return { held: 1 }; // BI_SERVER_PGI_MARKETING_HOLD_v1
   const replied = pollReplies ? (await stopRepliedMembers(db, deps, now)).stopped : 0;
@@ -475,7 +537,8 @@ export async function runFlowTick(db: Db, deps: FlowDeps, now = new Date(), poll
   if (audienceDue) lastAudienceAdd = now.getTime();
   const started = await startNewPeople(db, now);
   const sends = await sendDue(db, deps, now);
-  return { replied, ...events, tasks, joined, registered, started, ...sends };
+  const catchUp = await sendCatchUp(db, deps, now).catch((err) => { logger.warn({ err: (err as Error)?.message }, "flow.worker.catch_up_tick_failed"); return { catch_up_sent: 0, catch_up_failed: 0 }; });
+  return { replied, ...events, tasks, joined, registered, started, ...sends, ...catchUp };
 }
 
 const AUDIENCE_ADD_MS = 15 * 60_000; // BI_SERVER_FLOWS_TAGS_ARE_ENOUGH_v1 - every 15 minutes (was hourly)

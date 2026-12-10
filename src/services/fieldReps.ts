@@ -112,7 +112,7 @@ export type FollowUpDeps = {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const firstName = (full: string | null) => (full ?? "").trim().split(/\s+/)[0] ?? "";
 // BI_SERVER_PGI_COMPLIANCE_v1 (2026-11-19) - no figures, no lender benefit: PGI's notice. Reps meet US lenders and brokers.
-export const REP_PGI_LINE = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss from an insolvency event. In the United States it will be arranged by PGI America Ltd. and is not yet available; we will let you know when it is. Boreal Risk Management makes introductions only and does not sell insurance.";
+export const REP_PGI_LINE = "Personal Guarantee Insurance is a claims-made policy held by the business owner who signs the personal guarantee on a business loan. If the guarantee is called, it caps the owner's personal loss, subject to the policy terms. It does not pay the whole loan, and it does not prevent default or business failure. PGicover (PGI America Ltd.) runs the US program: quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management works with PGicover to introduce the program to US lenders and brokers; applications, underwriting and policies are handled by PGicover. This offer is void where prohibited."; // BI_SERVER_US_REFERRAL_MAYA_v1
 export const MAIL_ADDRESS = "Boreal Risk Management, 450 Sparling Crt SW, Edmonton, AB T6X 1G9, Canada";
 
 /** The email a new contact gets: what PGI is, the information page, and how to book a call. */
