@@ -6,7 +6,7 @@ type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>
 
 export const WEEKLY_INVITE_LIMIT = 100;
 export const DEFAULT_DAILY = 15;
-export const NOTE_MAX = 300;
+export const NOTE_MAX = 200; // LINKEDIN_COPY_NOTE_v1 - a free LinkedIn account allows 200 characters (Premium 300).
 export const STATUSES = ["invited", "connected", "skipped"] as const;
 export const DEFAULT_WORDING = {
   note: "Hi {first_name}, I'm with Boreal Risk Management. We work with lenders and brokers on personal guarantee insurance for their business borrowers. I'd be glad to connect.",

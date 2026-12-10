@@ -38,8 +38,8 @@ describe("PGI LinkedIn invite list", () => {
     expect(r?.message).toContain("Thanks for connecting, Jane");
     expect(r?.message).toContain("Todd Werboweski");
   });
-  it("refuses a note over 300 characters and fills wording", async () => {
-    await expect(saveConnectWording(fakeDb({}), { note: "x".repeat(301) }, null)).rejects.toThrow(/300/);
+  it("refuses a note over 200 characters and fills wording", async () => {
+    await expect(saveConnectWording(fakeDb({}), { note: "x".repeat(201) }, null)).rejects.toThrow(/200/);
     expect(fillWording("Hi {first_name} at {company}", { name: "Jane Doe" })).toBe("Hi Jane at your organization");
     expect(openUrlFor({ name: "Dan Lanchoney", company: "Drladvisory", email: "d@drladvisory.com" })).toMatch(/keywords=Dan%20Lanchoney$/);
     // LINKEDIN_SEARCH_SHORT_COMPANY_v1
