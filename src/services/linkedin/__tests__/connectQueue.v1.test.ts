@@ -42,6 +42,9 @@ describe("PGI LinkedIn invite list", () => {
     await expect(saveConnectWording(fakeDb({}), { note: "x".repeat(301) }, null)).rejects.toThrow(/300/);
     expect(fillWording("Hi {first_name} at {company}", { name: "Jane Doe" })).toBe("Hi Jane at your organization");
     expect(openUrlFor({ name: "Dan Lanchoney", company: "Drladvisory", email: "d@drladvisory.com" })).toMatch(/keywords=Dan%20Lanchoney$/);
+    // LINKEDIN_SEARCH_SHORT_COMPANY_v1
+    expect(openUrlFor({ name: "Samantha McDavid", company: "Kentucky Farmers Bank Corporation" })).toMatch(/keywords=Samantha%20McDavid%20Kentucky%20Farmers$/);
+    expect(openUrlFor({ name: "Rob Evans", company: "The Business Development Corporation of South Carolina" })).toMatch(/keywords=Rob%20Evans%20Business%20Development$/);
   });
   it("lists lender companies without personal email domains", async () => {
     const list = await lenderCompanies(fakeDb({ companies: [{ name: "First Bank", domain: "firstbank.com" }, { name: "Joe Lending", domain: "gmail.com" }] }));
