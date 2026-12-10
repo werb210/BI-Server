@@ -4,6 +4,7 @@
 //   POST /api/v1/bi/linkedin-connect/contacts/:id/status       { status: invited|connected|skipped|null, linkedin_url? }
 //                                                               connected -> { message } to paste into LinkedIn
 //   GET  /api/v1/bi/linkedin-connect/wording   PUT { note, message }
+//   POST /api/v1/bi/linkedin-connect/capture   { url, name, headline, title, company, location } - "Save to Boreal CRM" (BI_SERVER_LINKEDIN_CAPTURE_v1)
 // Service (BF service JWT, mounted before staff auth):
 //   GET  /api/v1/bi/linkedin/lender-companies   lender and bank organizations for BF-Server's LinkedIn company audience
 import express, { type Request, type Response } from "express";
@@ -11,6 +12,7 @@ import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
+import { saveCapture } from "../services/linkedin/capture";
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -54,6 +56,14 @@ biLinkedInConnectRouter.put("/linkedin-connect/wording", async (req: Request, re
   catch (err: any) {
     if (err?.status === 400) return res.status(400).json({ ok: false, error: "bad_wording", message: err.message });
     logger.warn({ err }, "linkedin_wording_failed"); res.status(500).json({ ok: false, error: "wording_failed" });
+  }
+});
+
+biLinkedInConnectRouter.post("/linkedin-connect/capture", async (req: Request, res: Response) => {
+  try { res.json({ ok: true, data: await saveCapture(pool as any, req.body ?? {}, { id: userKey(req), name: myName(req) }) }); }
+  catch (err: any) {
+    if (err?.status === 400) return res.status(400).json({ ok: false, error: "bad_capture", message: err.message });
+    logger.warn({ err }, "linkedin_capture_failed"); res.status(500).json({ ok: false, error: "capture_failed" });
   }
 });
 
