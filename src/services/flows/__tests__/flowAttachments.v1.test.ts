@@ -47,3 +47,17 @@ describe("flow email attachments", () => {
     expect(sent[0].attachments).toEqual([{ content: "JVBERg==", filename: `${A}.pdf`, type: "application/pdf", disposition: "attachment" }]);
   });
 });
+
+// BI_SERVER_FLOW_MISSING_ATTACHMENT_v1
+import { loadAttachments as loadAll, clearAttachmentCache as clearAll } from "../flowAttachments";
+describe("a deleted collateral PDF", () => {
+  it("is skipped, and the other files still attach", async () => {
+    clearAll();
+    process.env.BI_BACKEND_TOKEN = process.env.BI_BACKEND_TOKEN || "x".repeat(40);
+    const fetchImpl = (async (url: string) => (url.includes("11111111-1111-4111-8111-111111111111")
+      ? new Response("", { status: 404 })
+      : new Response(new Uint8Array([37, 80, 68, 70]), { status: 200, headers: { "content-type": "application/pdf", "content-disposition": 'attachment; filename="Two.pdf"' } }))) as unknown as typeof fetch;
+    const files = await loadAll(["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"], fetchImpl);
+    expect(files.map((f) => f.filename)).toEqual(["Two.pdf"]);
+  });
+});
