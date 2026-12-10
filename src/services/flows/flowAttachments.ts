@@ -1,3 +1,4 @@
+import { logger } from "../../platform/logger"; // BI_SERVER_FLOW_MISSING_ATTACHMENT_v1
 // BI_SERVER_FLOW_ATTACHMENTS_v1 - a flow email can carry collateral PDFs (BF portal: Settings > Content > Collateral).
 // The files live on BF-Server; BI-Server reads them over the service bridge (BF-Server BF_SERVER_SERVICE_COLLATERAL_v1)
 // and keeps each one for ten minutes, so a batch of sends reads a file once.
@@ -36,6 +37,9 @@ export async function loadAttachment(id: string, fetchImpl: typeof fetch = fetch
     headers: { "x-backend-token": token() },
     signal: AbortSignal.timeout(30_000),
   });
+  // BI_SERVER_FLOW_MISSING_ATTACHMENT_v1 - a PDF deleted from the collateral library is skipped, not retried until the
+  // person is stopped: the email still goes, without that file.
+  if (r.status === 404) throw Object.assign(new Error(`collateral ${id} no longer exists`), { missing: true });
   if (!r.ok) throw new Error(`collateral ${id} could not be read from BF-Server (${r.status})`);
   const buf = Buffer.from(await r.arrayBuffer());
   const file: FlowAttachment = {
@@ -50,7 +54,13 @@ export async function loadAttachment(id: string, fetchImpl: typeof fetch = fetch
 
 export async function loadAttachments(ids: unknown, fetchImpl: typeof fetch = fetch): Promise<FlowAttachment[]> {
   const out: FlowAttachment[] = [];
-  for (const id of cleanAttachmentIds(ids)) out.push(await loadAttachment(id, fetchImpl));
+  for (const id of cleanAttachmentIds(ids)) {
+    try { out.push(await loadAttachment(id, fetchImpl)); }
+    catch (err) {
+      if (!(err as { missing?: boolean })?.missing) throw err;
+      logger.warn({ id }, "flow.attachment_missing_skipped"); // BI_SERVER_FLOW_MISSING_ATTACHMENT_v1
+    }
+  }
   return out;
 }
 
