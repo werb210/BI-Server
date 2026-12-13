@@ -298,6 +298,8 @@ const haveDb = !!process.env.DATABASE_URL;
     const again = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "itest capital lending", audience: "lender" });
     expect(again.body).toMatchObject({ id: a.body.id, created: false });
     expect((await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ notes: "nothing" })).status).toBe(400);
+    // A law firm is "other": saved, kept off the register.
+    expect((await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "Itest Law Group", audience: "other" })).status).toBe(201);
     const row = (await pool.query(`SELECT rep_stage FROM bi_field_contacts WHERE id = $1::uuid`, [a.body.id])).rows[0];
     expect(row.rep_stage).toBe("contacted");
     expect(sent.emails).toHaveLength(0);
