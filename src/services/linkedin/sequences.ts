@@ -44,7 +44,10 @@ export function searchKey(raw: unknown): string | null {
   try {
     const u = new URL(String(raw ?? "").trim());
     if (!/(^|\.)linkedin\.com$/i.test(u.hostname) || !u.pathname.startsWith("/sales/search")) return null;
-    const keep = ["query", "savedSearchId", "keywords"].map((k) => [k, u.searchParams.get(k)]).filter(([, v]) => v);
+    // The query carries a per-visit recentSearchParam id and spell-correction flag: leave them out so the same search
+    // matches whenever it is opened again.
+    const tidy = (k: string, v: string) => k !== "query" ? v : v.replace(/recentSearchParam:\([^)]*\),?/g, "").replace(/spellCorrectionEnabled:(true|false),?/g, "").replace(/\(,/g, "(").replace(/,\)/g, ")");
+    const keep = ["query", "savedSearchId", "keywords"].map((k) => [k, u.searchParams.get(k) ? tidy(k, u.searchParams.get(k)!) : null]).filter(([, v]) => v);
     return `${u.pathname.replace(/\/$/, "")}?${keep.map(([k, v]) => `${k}=${v}`).join("&")}`;
   } catch { return null; }
 }

@@ -177,6 +177,10 @@ describe("Sales Navigator search link", () => {
     const b = "https://www.linkedin.com/sales/search/people?page=5&query=(filters%3AList((type%3ATITLE)))&sessionId=zzz";
     expect(searchKey(a)).toBe(searchKey(b));
     expect(searchKey("https://www.linkedin.com/in/jane")).toBeNull();
+    // the same search opened again gets a new recentSearchParam id
+    const c = "https://www.linkedin.com/sales/search/people?query=(spellCorrectionEnabled%3Atrue%2CrecentSearchParam%3A(id%3A111%2CdoLogHistory%3Atrue)%2Ckeywords%3ASBA)&sessionId=x";
+    const d = "https://www.linkedin.com/sales/search/people?query=(recentSearchParam%3A(id%3A999%2CdoLogHistory%3Atrue)%2Ckeywords%3ASBA)&page=3";
+    expect(searchKey(c)).toBe(searchKey(d));
     expect(searchKey("https://evil.com/sales/search/people?query=x")).toBeNull();
   });
 });
