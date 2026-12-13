@@ -99,6 +99,30 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
   return r.rowCount ?? 0;
 }
 
+/** BI_SERVER_LI_MY_LIMITS_v1 - my own limits and name (set from the portal). Never above LinkedIn-safe maximums. */
+export async function myProfile(db: Db, me: Me) {
+  const r = me.id ? (await db.query(`SELECT name, invites_per_day, actions_per_day FROM bi_li_staff WHERE user_id = $1`, [me.id])).rows[0] : undefined;
+  return {
+    name: (r?.name as string | null) ?? me.name ?? null,
+    invites_per_day: Math.max(0, Math.min(INVITES_PER_DAY, Number(r?.invites_per_day ?? INVITES_PER_DAY))),
+    actions_per_day: Math.max(1, Math.min(MAX_PER_DAY, Number(r?.actions_per_day ?? MAX_PER_DAY))),
+  };
+}
+export async function saveMyProfile(db: Db, me: Me, b: { name?: unknown; invites_per_day?: unknown; actions_per_day?: unknown }) {
+  if (!me.id) return null;
+  const name = typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 120) : null;
+  const inv = b.invites_per_day === undefined ? null : Math.max(0, Math.min(INVITES_PER_DAY, Math.floor(Number(b.invites_per_day) || 0)));
+  const act = b.actions_per_day === undefined ? null : Math.max(1, Math.min(MAX_PER_DAY, Math.floor(Number(b.actions_per_day) || MAX_PER_DAY)));
+  await db.query(
+    `INSERT INTO bi_li_staff (user_id, name, invites_per_day, actions_per_day) VALUES ($1, $2, coalesce($3, ${INVITES_PER_DAY}), coalesce($4, ${MAX_PER_DAY}))
+     ON CONFLICT (user_id) DO UPDATE SET name = coalesce($2, bi_li_staff.name), invites_per_day = coalesce($3, bi_li_staff.invites_per_day),
+       actions_per_day = coalesce($4, bi_li_staff.actions_per_day), updated_at = now()`, [me.id, name, inv, act]);
+  if (name) await db.query(
+    `UPDATE bi_li_sequences SET team = (SELECT coalesce(jsonb_agg(CASE WHEN t->>'id' = $1 THEN jsonb_set(t, '{name}', to_jsonb($2::text)) ELSE t END), '[]'::jsonb) FROM jsonb_array_elements(team) t)
+      WHERE team @> jsonb_build_array(jsonb_build_object('id', $1::text))`, [me.id, name]);
+  return myProfile(db, me);
+}
+
 async function myCounts(db: Db, me: Me) {
   const r = (await db.query(
     `SELECT count(*) FILTER (WHERE done_at >= date_trunc('day', now()))::int AS today,
@@ -147,16 +171,18 @@ function openFor(kind: string, r: any, text: string, subject: string): string {
  *  the link to open and the wording to paste. */
 export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: string | null; take?: number } = {}) {
   const now = opts.now ?? new Date();
-  const me: Me = opts.me ?? { id: null, name: opts.myName ?? null };
+  const me0: Me = opts.me ?? { id: null, name: opts.myName ?? null };
+  const prof = await myProfile(db, me0);
+  const me: Me = { id: me0.id, name: prof.name };
   const all = (await db.query(`SELECT id::text, name, daily_limit, steps, invite_step, graph, team, created_by FROM bi_li_sequences WHERE status = 'active'`)).rows;
   const seqs = all.filter((s) => mine(s, me)).map((s) => ({ ...s, g: graphOf(s) }));
   const c = await myCounts(db, me);
-  const base = { open: isSendableAt(now, SESSION_WINDOW), hours: "Monday to Friday, 9 am to 4 pm", done_today: c.today, daily_limit: MAX_PER_DAY,
-    invites_today: c.invitesToday, invites_daily_limit: INVITES_PER_DAY, invites_this_week: c.invitesWeek, weekly_invite_limit: WEEKLY_INVITE_LIMIT, sequences: seqs.length };
-  const room = Math.max(0, MAX_PER_DAY - c.today);
+  const base = { open: isSendableAt(now, SESSION_WINDOW), hours: "Monday to Friday, 9 am to 4 pm", done_today: c.today, daily_limit: prof.actions_per_day,
+    invites_today: c.invitesToday, invites_daily_limit: prof.invites_per_day, invites_this_week: c.invitesWeek, weekly_invite_limit: WEEKLY_INVITE_LIMIT, sequences: seqs.length };
+  const room = Math.max(0, prof.actions_per_day - c.today);
   if (!base.open || !seqs.length || room === 0) return { ...base, items: [] as any[] };
   await advanceAll(db, seqs, me, now);
-  const inviteRoom = Math.max(0, Math.min(INVITES_PER_DAY - c.invitesToday, WEEKLY_INVITE_LIMIT - c.invitesWeek));
+  const inviteRoom = Math.max(0, Math.min(prof.invites_per_day - c.invitesToday, WEEKLY_INVITE_LIMIT - c.invitesWeek));
   const take = Math.min(room, Math.max(1, Math.floor(Number(opts.take) || 10)));
   const byId = new Map(seqs.map((s) => [s.id, s]));
   const { rows } = await db.query(

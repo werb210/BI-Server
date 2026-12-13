@@ -68,10 +68,11 @@ describe("the if/then graph", () => {
   });
 });
 
-function fakeDb(o: { seqs?: any[]; counts?: { today?: number; invites_today?: number; invites_week?: number }; rows?: any[]; facts?: any[]; enrollment?: any; claimedBy?: Record<string, string> }) {
+function fakeDb(o: { staff?: any; seqs?: any[]; counts?: { today?: number; invites_today?: number; invites_week?: number }; rows?: any[]; facts?: any[]; enrollment?: any; claimedBy?: Record<string, string> }) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   return { calls, query: async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
+    if (sql.includes("FROM bi_li_staff WHERE user_id")) return { rows: o.staff ? [o.staff] : [] };
     if (sql.includes("FROM bi_li_sequences WHERE status = 'active'")) return { rows: o.seqs ?? [] };
     if (sql.includes("FROM bi_li_actions WHERE outcome = 'sent' AND done_by")) return { rows: [{ today: 0, invites_today: 0, invites_week: 0, ...o.counts }] };
     if (sql.includes("c.linkedin_status_at, coalesce(btrim(c.email)")) return { rows: o.facts ?? [] };
@@ -111,6 +112,15 @@ describe("the session", () => {
     expect(s.items[0]).toMatchObject({ text: "Thanks Jane", open_url: expect.stringContaining("linkedin.com/search/results/people") });
     expect(s.items[1].open_url).toContain("linkedin.com/sales/search/people?keywords=");
     expect(s.items[2]).toMatchObject({ text: "Hi Jane" });
+  });
+  it("my own limit: Andrew at 10 invitations a day, and my name signs the wording", async () => {
+    const rows = Array.from({ length: 15 }, (_, i) => row(i));
+    const s = await session(fakeDb({ seqs: [SEQ], rows, staff: { name: "Andrew Polturak", invites_per_day: 10, actions_per_day: 40 }, counts: { invites_today: 8 } }), { now: MON_10AM, me: ANDREW, take: 10 });
+    expect(s.invites_daily_limit).toBe(10);
+    expect(s.items).toHaveLength(2);
+    const t = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", ANDREW.id)], staff: { name: "Andrew Polturak", invites_per_day: 99, actions_per_day: 99 } }), { now: MON_10AM, me: { id: ANDREW.id, name: null } });
+    expect(t.invites_daily_limit).toBe(20); // never above 20
+    expect(t.daily_limit).toBe(40);
   });
   it("stops at 40 actions a day", async () => {
     const s = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", TODD.id)], counts: { today: 40 } }), { now: MON_10AM, me: TODD });
