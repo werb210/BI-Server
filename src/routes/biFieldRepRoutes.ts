@@ -29,7 +29,7 @@ import { sendBiMarketingEmail } from "../services/biSendgridService";
 import { sendOutreachSms } from "../services/smsService";
 import {
   EMAIL_RE, MAX_PIN_TRIES, PIN_LOCK_MINUTES, addFieldContact, bookUrl, cleanContact, hashPin, markOpened, newPin, newRepCode, pinMatches, pinMessage, PIN_RESEND_MINUTES,
-  readRepToken, repPageUrl, repShareUrl, runFollowUpSmsTick, signRepToken, validRepCode, REP_STAGES, repStageLabel, repStageOf, sendInfoNow, setRepStage, type CleanContact, type FollowUpDeps, type Q, type Rep,
+  readRepToken, repPageUrl, repShareUrl, LOGIN_CODE_MINUTES, LOGIN_CODE_TRIES, REP_SIGN_IN_URL, loginCodeMessage, signInLinkMessage, runFollowUpSmsTick, signRepToken, validRepCode, REP_STAGES, repStageLabel, repStageOf, sendInfoNow, setRepStage, type CleanContact, type FollowUpDeps, type Q, type Rep,
 } from "../services/fieldReps";
 
 import {
@@ -50,7 +50,7 @@ export const followUpDeps: FollowUpDeps = {
   sendEmail: (m) => sendBiMarketingEmail({ to: m.to, subject: m.subject, html: m.html, text: m.text }),
   mirror: async (c: CleanContact, rep: Rep, opts?: { repManaged?: boolean }) => {
     const r = await mirrorToContact({
-      source: "applicant", full_name: c.full_name || c.email || c.phone_e164 || "Event contact", email: c.email, phone_e164: c.phone_e164,
+      source: "applicant", full_name: c.full_name || c.email || c.phone_e164 || c.company_name || "Event contact", email: c.email, phone_e164: c.phone_e164,
       company_name: c.company_name, lifecycle_stage: "lead", // BI_SERVER_REP_REGISTER_v1 - tagged by who they are, so lenders reach the lender flow and the register and
       // brokers do not (every rep contact used to be tagged us_lenders, brokers included).
       extra_tags: [...(c.audience === "broker" ? ["broker"] : c.audience === "lender" ? ["lender", "us_lenders"] : c.audience === "other" ? [] : ["us_lenders"]), "field_rep", `rep:${rep.code}`,
@@ -98,6 +98,54 @@ fieldPublicRouter.post("/field/login", loginLimiter, async (req: Request, res: R
   }
   await db().query(`UPDATE bi_field_reps SET failed_pins = 0, locked_until = NULL WHERE id = $1::uuid`, [row.id]);
   res.json({ ok: true, token: signRepToken(row.id), rep: { code: row.code, full_name: row.full_name, company_name: row.company_name } });
+});
+
+// BI_SERVER_REP_CODE_LOGIN_v1 (Todd 2026-12-13) - "who needs a PIN": the rep types their mobile number or email at
+// www.boreal.insure/rep and we text and email a 6-digit code. The reply is the same whether or not they are a rep.
+const codeLimiter = ipRateLimit({ windowMs: 60 * 60 * 1000, limit: 10 });
+export const CODE_SENT_REPLY = "If that is the mobile number or email we have for you, a 6-digit code is on its way by text and email.";
+async function repByWho(who: unknown): Promise<(Rep & { login_code_hash?: string | null; login_code_expires_at?: string | null; login_code_tries?: number; login_code_sent_at?: string | null }) | undefined> {
+  const raw = String(who ?? "").trim();
+  if (!raw) return undefined;
+  const email = EMAIL_RE.test(raw) ? raw.toLowerCase() : null;
+  const phone = email ? null : normalizeE164(raw);
+  if (!email && !phone) return undefined;
+  return (await db().query(
+    `SELECT ${REP_COLS}, login_code_hash, login_code_expires_at, login_code_tries, login_code_sent_at FROM bi_field_reps
+      WHERE active AND (($1::text IS NOT NULL AND lower(email) = $1) OR ($2::text IS NOT NULL AND phone_e164 = $2))
+      ORDER BY created_at LIMIT 1`, [email, phone])).rows[0];
+}
+fieldPublicRouter.post("/field/code", codeLimiter, async (req: Request, res: Response) => {
+  const done = () => res.json({ ok: true, message: CODE_SENT_REPLY });
+  try {
+    const rep = await repByWho(req.body?.who);
+    if (!rep) return done();
+    if (rep.login_code_sent_at && Date.now() - new Date(rep.login_code_sent_at).getTime() < 30_000) return done();
+    const code = newPin(), m = loginCodeMessage(rep, code);
+    let sent = 0;
+    if (rep.email) { try { await sendRepMail({ to: rep.email, subject: m.subject, html: m.html, text: m.text }); sent += 1; } catch (err) { logger.warn({ err: String(err) }, "[field-reps] code email failed"); } }
+    if (rep.phone_e164) { try { await sendOutreachSms(rep.phone_e164, m.sms); sent += 1; } catch (err) { logger.warn({ err: String(err) }, "[field-reps] code text failed"); } }
+    if (sent > 0) {
+      await db().query(
+        `UPDATE bi_field_reps SET login_code_hash = $2, login_code_expires_at = now() + ($3 || ' minutes')::interval, login_code_tries = 0, login_code_sent_at = now()
+          WHERE id = $1::uuid`, [rep.id, hashPin(code), String(LOGIN_CODE_MINUTES)]);
+    }
+  } catch (err) { logger.warn({ err: String(err) }, "[field-reps] sign-in code failed"); }
+  done();
+});
+fieldPublicRouter.post("/field/code/verify", loginLimiter, async (req: Request, res: Response) => {
+  const code = String(req.body?.code ?? "").replace(/\D/g, "");
+  const bad = (message = "That code is not right.") => res.status(401).json({ ok: false, error: "wrong_code", message });
+  const rep = await repByWho(req.body?.who);
+  if (!rep || !rep.login_code_hash || !/^\d{6}$/.test(code)) return bad();
+  if (!rep.login_code_expires_at || new Date(rep.login_code_expires_at).getTime() < Date.now()) return bad("That code has run out. Ask for a new one.");
+  if ((rep.login_code_tries ?? 0) >= LOGIN_CODE_TRIES) return bad("Too many tries. Ask for a new code.");
+  if (!pinMatches(code, rep.login_code_hash)) {
+    await db().query(`UPDATE bi_field_reps SET login_code_tries = login_code_tries + 1 WHERE id = $1::uuid`, [rep.id]);
+    return bad();
+  }
+  await db().query(`UPDATE bi_field_reps SET login_code_hash = NULL, login_code_expires_at = NULL, login_code_tries = 0 WHERE id = $1::uuid`, [rep.id]);
+  res.json({ ok: true, token: signRepToken(rep.id), rep: { code: rep.code, full_name: rep.full_name, company_name: rep.company_name } });
 });
 
 // BI_SERVER_FIELD_REP_PIN_RECOVERY_v1 - a rep who has forgotten the PIN asks for a new one from the sign-in screen. It is
@@ -367,6 +415,28 @@ fieldStaffRouter.patch("/field-reps/:id", async (req: Request, res: Response) =>
   const r = await db().query(`UPDATE bi_field_reps SET active = $2, updated_at = now() WHERE id::text = $1 RETURNING ${REP_COLS}`, [String(req.params.id), req.body.active]);
   if (!r.rows[0]) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true, rep: r.rows[0] });
+});
+
+// BI_SERVER_REP_CODE_LOGIN_v1 - staff add a contact (or just a firm) to a rep's list for them; nothing is emailed.
+fieldStaffRouter.post("/field-reps/:id/contacts", async (req: Request, res: Response) => {
+  const rep = (await db().query(`SELECT ${REP_COLS} FROM bi_field_reps WHERE id::text = $1`, [String(req.params.id)])).rows[0] as Rep | undefined;
+  if (!rep) return res.status(404).json({ ok: false, error: "not_found" });
+  const c = cleanContact(req.body ?? {});
+  if (!c.ok) return res.status(400).json({ ok: false, error: "invalid", message: c.message });
+  const out = await addFieldContact(db(), rep, c.value, "manual", followUpDeps, { sendInfo: false, stage: repStageOf(req.body?.stage) });
+  res.status(out.created ? 201 : 200).json({ ok: true, ...out });
+});
+
+// BI_SERVER_REP_CODE_LOGIN_v1 - text and email the rep where their page is and how to sign in.
+fieldStaffRouter.post("/field-reps/:id/sign-in-link", async (req: Request, res: Response) => {
+  const rep = (await db().query(`SELECT ${REP_COLS} FROM bi_field_reps WHERE id::text = $1 AND active`, [String(req.params.id)])).rows[0] as Rep | undefined;
+  if (!rep) return res.status(404).json({ ok: false, error: "not_found", message: "That rep is switched off or does not exist." });
+  const m = signInLinkMessage(rep);
+  const sent: string[] = [];
+  if (rep.email) { try { await sendRepMail({ to: rep.email, subject: m.subject, html: m.html, text: m.text }); sent.push("email"); } catch (err) { logger.warn({ err: String(err) }, "[field-reps] sign-in link email failed"); } }
+  if (rep.phone_e164) { try { await sendOutreachSms(rep.phone_e164, m.sms); sent.push("text"); } catch (err) { logger.warn({ err: String(err) }, "[field-reps] sign-in link text failed"); } }
+  if (!sent.length) return res.status(502).json({ ok: false, error: "not_sent", message: "It could not be sent by email or text." });
+  res.json({ ok: true, sent, url: REP_SIGN_IN_URL() });
 });
 
 fieldStaffRouter.get("/field-reps/:id/contacts", async (req: Request, res: Response) => {

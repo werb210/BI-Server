@@ -41,6 +41,31 @@ export function pinMatches(pin: string, stored: string): boolean {
   const a = scryptSync(String(pin), salt, 32), b = Buffer.from(hex, "hex");
   return a.length === b.length && timingSafeEqual(a, b);
 }
+// BI_SERVER_REP_CODE_LOGIN_v1 - sign-in codes: 6 digits, 10 minutes, 5 tries.
+export const LOGIN_CODE_MINUTES = 10;
+export const LOGIN_CODE_TRIES = 5;
+export const REP_SIGN_IN_URL = () => `${SITE()}/rep`;
+export function loginCodeMessage(rep: { full_name: string }, code: string): { subject: string; text: string; html: string; sms: string } {
+  const first = rep.full_name.split(" ")[0] || rep.full_name;
+  const text = `Hi ${first},\n\nYour Boreal sign-in code is ${code}. It works for ${LOGIN_CODE_MINUTES} minutes.\n\nIf you did not ask for it, you can ignore this email.`;
+  return {
+    subject: `Your Boreal sign-in code: ${code}`,
+    text,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;color:#0b1f3a"><p>Hi ${first},</p><p>Your Boreal sign-in code is</p><p style="font-size:28px;font-weight:bold;letter-spacing:4px">${code}</p><p>It works for ${LOGIN_CODE_MINUTES} minutes. If you did not ask for it, you can ignore this email.</p></div>`,
+    sms: `Boreal Risk Management: your sign-in code is ${code}. It works for ${LOGIN_CODE_MINUTES} minutes.`,
+  };
+}
+export function signInLinkMessage(rep: { full_name: string }): { subject: string; text: string; html: string; sms: string } {
+  const first = rep.full_name.split(" ")[0] || rep.full_name, url = REP_SIGN_IN_URL();
+  const text = `Hi ${first},\n\nYour Boreal contact page is at ${url}\n\nSign in with your mobile number or this email address; we send you a 6-digit code each time. Add the banks, lenders and people you are working with and keep their stage up to date there.`;
+  return {
+    subject: "Your Boreal contact page",
+    text,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;color:#0b1f3a"><p>Hi ${first},</p><p>Your Boreal contact page is at <a href="${url}">${url}</a></p><p>Sign in with your mobile number or this email address; we send you a 6-digit code each time. Add the banks, lenders and people you are working with and keep their stage up to date there.</p></div>`,
+    sms: `Boreal Risk Management: your contact page is ${url} - sign in with this mobile number and we text you a code.`,
+  };
+}
+
 export const newTrackToken = (): string => randomBytes(18).toString("base64url");
 
 const AUD = "bi-field-rep";
@@ -110,7 +135,8 @@ export function cleanContact(raw: ContactInput): { ok: true; value: CleanContact
   const phone = phoneRaw ? normalizeE164(phoneRaw) : null;
   if (emailRaw && !email) return { ok: false, message: "That email address does not look right." };
   if (phoneRaw && !phone) return { ok: false, message: "That phone number does not look right. Use a 10-digit US or Canadian number." };
-  if (!email && !phone) return { ok: false, message: "Enter an email address or a mobile number." };
+  // BI_SERVER_REP_CODE_LOGIN_v1 - a rep may log a firm before they have a person's details (Tony's 18 firms).
+  if (!email && !phone && !text(raw.company_name, 160)) return { ok: false, message: "Enter an email address, a mobile number or the firm's name." };
   return { ok: true, value: { full_name: text(raw.full_name, 120), company_name: text(raw.company_name, 160), title: text(raw.title, 120), email, phone_e164: phone, notes: text(raw.notes, 1000), audience: audienceOf(raw.audience) } };
 }
 
@@ -164,10 +190,12 @@ export function followUpSms(rep: Rep, token: string, audience?: Audience | null)
 export type AddOptions = { sendInfo?: boolean; stage?: RepStage | null };
 export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: "card" | "manual" | "qr", deps: FollowUpDeps, opts: AddOptions = {}): Promise<{ id: string; created: boolean; emailed: boolean }> {
   const now = (deps.now ?? (() => new Date()))();
+  const firmOnly = !c.email && !c.phone_e164; // BI_SERVER_REP_CODE_LOGIN_v1
   const found = await db.query(
-    `SELECT id::text, track_token, email_sent_at FROM bi_field_contacts
-      WHERE rep_id = $1::uuid AND (($2::text IS NOT NULL AND lower(email) = $2) OR ($3::text IS NOT NULL AND phone_e164 = $3))
-      ORDER BY created_at ASC LIMIT 1`, [rep.id, c.email, c.phone_e164]);
+    `SELECT id::text, track_token, email_sent_at, contact_id::text FROM bi_field_contacts
+      WHERE rep_id = $1::uuid AND (($2::text IS NOT NULL AND lower(email) = $2) OR ($3::text IS NOT NULL AND phone_e164 = $3)
+            OR ($4::boolean AND email IS NULL AND phone_e164 IS NULL AND lower(company_name) = lower($5::text)))
+      ORDER BY created_at ASC LIMIT 1`, [rep.id, c.email, c.phone_e164, firmOnly, c.company_name]);
   let id: string, token: string, created = false, alreadyEmailed = false;
   if (found.rows[0]) {
     id = found.rows[0].id; token = found.rows[0].track_token; alreadyEmailed = Boolean(found.rows[0].email_sent_at);
@@ -185,6 +213,7 @@ export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: 
   }
   const stage = opts.stage ?? (created && source !== "qr" ? "contacted" : null);
   if (stage) await setRepStage(db, id, stage, null);
+  if (firmOnly && found.rows[0]?.contact_id) return { id, created, emailed: false };
   try {
     const contactId = await deps.mirror(c, rep, { repManaged: source !== "qr" });
     if (contactId) await db.query(`UPDATE bi_field_contacts SET contact_id = $2::uuid WHERE id = $1::uuid`, [id, contactId]);

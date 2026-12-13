@@ -270,6 +270,42 @@ const haveDb = !!process.env.DATABASE_URL;
     expect(me.body.contacts.find((c: any) => c.id === t.body.id).rep_stage_label).toBe("Meeting booked");
   });
 
+  // BI_SERVER_REP_CODE_LOGIN_v1 (Todd 2026-12-13) - no PIN: mobile number or email, then a 6-digit code.
+  it("a rep signs in with their mobile number or email and the code we send", async () => {
+    const asked = await request(app).post("/api/v1/field/code").send({ who: "(212) 555-0100" });
+    expect(asked.body).toMatchObject({ ok: true });
+    const mail = sent.emails.find((m) => m.to === "sam@itest.local");
+    const code = /(\d{6})/.exec(mail.subject)![1]!;
+    expect((await request(app).post("/api/v1/field/code/verify").send({ who: "2125550100", code: code === "000000" ? "111111" : "000000" })).status).toBe(401);
+    const ok = await request(app).post("/api/v1/field/code/verify").send({ who: "2125550100", code });
+    expect(ok.body.rep.code).toBe(rep.code);
+    expect(readRepToken(ok.body.token)).toBe(rep.id);
+    expect((await request(app).post("/api/v1/field/code/verify").send({ who: "2125550100", code })).status).toBe(401); // used once
+    const nobody = await request(app).post("/api/v1/field/code").send({ who: "nobody@itest.local" });
+    expect(nobody.body.message).toBe(asked.body.message); // the same reply either way
+    await pool.query(`UPDATE bi_field_reps SET login_code_sent_at = NULL WHERE id = $1::uuid`, [rep.id]);
+    sent.emails.length = 0;
+    await request(app).post("/api/v1/field/code").send({ who: "SAM@itest.local" });
+    const code2 = /(\d{6})/.exec(sent.emails.find((m) => m.to === "sam@itest.local").subject)![1]!;
+    expect((await request(app).post("/api/v1/field/code/verify").send({ who: "sam@itest.local", code: code2 })).body.ok).toBe(true);
+  });
+
+  it("staff can add firms to a rep's list without a person, nothing is emailed, and a firm is not added twice", async () => {
+    const a = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "Itest Capital Lending", audience: "lender" });
+    expect(a.status).toBe(201);
+    expect(a.body.emailed).toBe(false);
+    expect(sent.mirrors[0]).toMatchObject({ full_name: "Itest Capital Lending", company_name: "Itest Capital Lending" });
+    const again = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "itest capital lending", audience: "lender" });
+    expect(again.body).toMatchObject({ id: a.body.id, created: false });
+    expect((await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ notes: "nothing" })).status).toBe(400);
+    const row = (await pool.query(`SELECT rep_stage FROM bi_field_contacts WHERE id = $1::uuid`, [a.body.id])).rows[0];
+    expect(row.rep_stage).toBe("contacted");
+    expect(sent.emails).toHaveLength(0);
+    const link = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/sign-in-link`).send({});
+    expect(link.body).toMatchObject({ ok: true, sent: ["email", "text"] });
+    expect(link.body.url).toMatch(/\/rep$/);
+  });
+
   it("staff see each rep's counts and contacts, and a switched-off rep can no longer sign in", async () => {
     const list = await request(app).get("/api/v1/bi/field-reps");
     const mine = list.body.reps.find((r: any) => r.id === rep.id);
