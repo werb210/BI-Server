@@ -124,7 +124,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     const app = makeApp();
     const r = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
     expect(r.body.rows).toHaveLength(1);
-    expect(r.body.rows[0]).toMatchObject({ company: "Lone Star Bank", registered_reason: "met Anthony Allen", rep_name: "Anthony Allen" });
+    expect(r.body.rows[0]).toMatchObject({ company: "Lone Star Bank", registered_reason: "introduced by Boreal's rep", rep_name: "Anthony Allen", stage: "Engaged" });
     expect(r.body.rep_contacts).toHaveLength(3);
     const jo = r.body.rep_contacts.find((x: any) => x.full_name === "Jo Banker");
     expect(jo).toMatchObject({ on_register: true, credited_to_rep: true, rep_name: "Anthony Allen" });
@@ -135,5 +135,12 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     expect(pub.body.rows[0].company).toBe("Lone Star Bank");
     expect(pub.body.rows[0].rep_name).toBeUndefined();
     expect(pub.body.rows[0].rep_id).toBeUndefined();
+    // BI_SERVER_REP_STAGES_v1 - the rep's stage is what PGI sees as the firm's progress.
+    await pool.query(`UPDATE bi_field_contacts SET rep_stage = 'meeting_held' WHERE email = 'jo@lonestar.test'`);
+    const pub2 = await request(app).get(`/api/v1/bi/public/pgi-register?k=${k}`);
+    expect(pub2.body.rows[0].stage).toBe("Meeting held");
+    expect(JSON.stringify(pub2.body)).not.toContain("Anthony");
+    const staff = await request(app).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(staff.body.rep_contacts.find((x: any) => x.full_name === "Jo Banker")).toMatchObject({ stage: "Meeting held", rep_stage: "meeting_held" });
   });
 });

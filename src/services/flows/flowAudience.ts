@@ -12,6 +12,8 @@ export function audienceSql(market: string): string {
     FROM bi_contacts c
    WHERE c.email IS NOT NULL AND position('@' in c.email) > 1
      AND COALESCE(c.outreach_excluded, false) = false
+     -- BI_SERVER_REP_STAGES_v1 - a rep (Tony) is doing the outreach to this person himself.
+     AND NOT ('rep_managed' = ANY(coalesce(c.tags, '{}')))
      AND EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE $1 || '%'
                  -- BI_SERVER_BANKS_IN_LENDER_FLOWS_v1 - Todd: banks get the lender emails too.
                  OR ($1 = 'lender' AND lower(btrim(t)) LIKE 'bank%'))
