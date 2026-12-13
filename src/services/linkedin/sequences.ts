@@ -7,39 +7,53 @@ import { isSendableAt, type SendWindow } from "../sequenceSchedule";
 import { COMPANY_SQL, NAME_SQL, NOTE_MAX, WEEKLY_INVITE_LIMIT, fillWording, normalizeLinkedInUrl, openUrlFor, searchableCompany, setLinkedInStatus } from "./connectQueue";
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
-export type Step = { kind: "invite" | "message"; after_days: number; text: string };
+// BI_SERVER_LI_SEQUENCE_BUILDER_v1 - steps from the drag-and-drop builder: view profile and follow (before the
+// invitation), the invitation (exactly one), and messages (after it is accepted). after_days = wait before the step.
+export type StepKind = "visit" | "follow" | "invite" | "message";
+export type Step = { kind: StepKind; after_days: number; text: string };
+const KINDS: StepKind[] = ["visit", "follow", "invite", "message"];
 export const SESSION_WINDOW: SendWindow = { startHour: 9, endHour: 16, weekdaysOnly: true };
 export const MAX_PER_DAY = 40;
 export const DEFAULT_PER_DAY = 35;
 export const OUTCOMES = ["sent", "skipped", "not_found", "replied"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
+// BI_SERVER_LI_SEQUENCE_BUILDER_v1 (Todd: "I want contacts only") - a "contact" whose name is just the firm's name is
+// not a person and never goes into a LinkedIn list.
+export const PERSON_SQL = `lower(btrim(coalesce(${NAME_SQL}, ''))) NOT IN (lower(btrim(coalesce(co.operating_name, ''))), lower(btrim(coalesce(co.legal_name, ''))), lower(btrim(coalesce(c.organization_name, ''))))`;
 const LENDER_SQL = `(c.outreach_segment = 'lender' OR c.promoted_lender_id IS NOT NULL OR c.tags && ARRAY['lender','bank','credit_union']::text[]
   OR co.kind IN ('lender', 'bank') OR co.tags && ARRAY['lender','bank','credit_union']::text[])`;
 
-/** Tidies the steps from the editor: the first is always the invitation (note up to LinkedIn's limit), then messages. */
-export function cleanSteps(raw: unknown): { ok: true; steps: Step[] } | { ok: false; message: string } {
-  const list = Array.isArray(raw) ? raw.slice(0, 10) : [];
-  if (!list.length) return { ok: false, message: "Add the invitation step." };
-  const steps: Step[] = list.map((s: any, i) => ({
-    kind: i === 0 ? "invite" : "message",
-    after_days: i === 0 ? 0 : Math.max(0, Math.min(60, Math.floor(Number(s?.after_days) || 0))),
-    text: String(s?.text ?? "").replace(/\r\n/g, "\n").trim().slice(0, i === 0 ? 2000 : 3000),
+/** Tidies the steps from the builder: exactly one invitation; view profile / follow only before it, messages only
+ *  after it; the note within LinkedIn's limit; messages need wording. */
+export function cleanSteps(raw: unknown): { ok: true; steps: Step[]; invite_step: number } | { ok: false; message: string } {
+  const list = Array.isArray(raw) ? raw.slice(0, 15) : [];
+  const steps: Step[] = list.map((s: any) => ({
+    // Old saved sequences had no kind on the first step: it was the invitation.
+    kind: (KINDS as string[]).includes(String(s?.kind)) ? (String(s.kind) as StepKind) : "message",
+    after_days: Math.max(0, Math.min(60, Math.floor(Number(s?.after_days) || 0))),
+    text: String(s?.text ?? "").replace(/\r\n/g, "\n").trim().slice(0, 3000),
   }));
-  if (steps[0]!.text.length > NOTE_MAX) return { ok: false, message: `LinkedIn allows ${NOTE_MAX} characters in a connection note.` };
-  if (steps.slice(1).some((s) => !s.text)) return { ok: false, message: "Each message step needs its wording." };
-  return { ok: true, steps };
+  const invites = steps.filter((x) => x.kind === "invite").length;
+  if (invites !== 1) return { ok: false, message: "A sequence needs one connection invitation step." };
+  const at = steps.findIndex((x) => x.kind === "invite");
+  if (steps.slice(0, at).some((x) => x.kind === "message")) return { ok: false, message: "Messages go after the invitation (LinkedIn only lets you message connections)." };
+  if (steps.slice(at + 1).some((x) => x.kind === "visit" || x.kind === "follow")) return { ok: false, message: "View profile and Follow go before the invitation." };
+  if (steps[at]!.text.length > NOTE_MAX) return { ok: false, message: `LinkedIn allows ${NOTE_MAX} characters in a connection note.` };
+  if (steps.some((x) => x.kind === "message" && !x.text)) return { ok: false, message: "Each message step needs its wording." };
+  for (const x of steps) if (x.kind === "visit" || x.kind === "follow") x.text = "";
+  return { ok: true, steps, invite_step: at };
 }
 export const perDay = (n: unknown) => Math.max(1, Math.min(MAX_PER_DAY, Math.floor(Number(n) || DEFAULT_PER_DAY)));
 
 export async function listSequences(db: Db) {
   const { rows } = await db.query(
-    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.created_at,
+    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.invite_step, s.created_at,
             count(e.id)::int AS enrolled,
             count(e.id) FILTER (WHERE e.status = 'active')::int AS active,
             count(e.id) FILTER (WHERE e.status = 'replied')::int AS replied,
             count(e.id) FILTER (WHERE e.status = 'done')::int AS finished,
-            count(e.id) FILTER (WHERE e.step >= 1 AND c.linkedin_status = 'connected')::int AS accepted,
+            count(e.id) FILTER (WHERE e.step > s.invite_step AND c.linkedin_status = 'connected')::int AS accepted,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'invite' AND a.outcome = 'sent') AS invites_sent,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'message' AND a.outcome = 'sent') AS messages_sent,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.outcome = 'sent' AND a.done_at >= date_trunc('day', now())) AS today
@@ -59,10 +73,10 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
   const who = ids.length ? `c.id = ANY($3::uuid[])` : `${LENDER_SQL} ${opts.audience === "no_email" ? "AND coalesce(btrim(c.email), '') = ''" : ""}`;
   const r = await db.query(
     `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, last_done_at)
-     SELECT $1::uuid, c.id, CASE WHEN c.linkedin_status = 'connected' THEN 1 ELSE 0 END,
+     SELECT $1::uuid, c.id, CASE WHEN c.linkedin_status = 'connected' THEN (SELECT invite_step + 1 FROM bi_li_sequences WHERE id = $1::uuid) ELSE 0 END,
             CASE WHEN c.linkedin_status = 'connected' THEN now() - interval '365 days' ELSE NULL END
        FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id
-      WHERE ${who} AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL
+      WHERE ${who} AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL AND ${PERSON_SQL}
         AND (c.linkedin_status IS NULL OR c.linkedin_status = 'connected')
         AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x JOIN bi_li_sequences xs ON xs.id = x.sequence_id
                          WHERE x.contact_id = c.id AND x.status = 'active' AND xs.status <> 'archived')
@@ -92,7 +106,7 @@ export async function session(db: Db, opts: { now?: Date; myName?: string | null
   if (!base.open || !seqs.length || room === 0) return { ...base, items: [] as any[] };
   const take = Math.min(room, Math.max(1, Math.floor(Number(opts.take) || 10)));
   const { rows } = await db.query(
-    `SELECT e.id::text AS enrollment_id, e.step, s.id::text AS sequence_id, s.name AS sequence, s.steps,
+    `SELECT e.id::text AS enrollment_id, e.step, s.id::text AS sequence_id, s.name AS sequence, s.steps, s.invite_step,
             c.id::text AS contact_id, ${NAME_SQL} AS name, c.first_name, c.title, c.email, c.linkedin_url, c.linkedin_status, ${COMPANY_SQL} AS company,
             CASE WHEN ${LENDER_SQL} THEN 0 ELSE 1 END AS rank
        FROM bi_li_enrollments e
@@ -101,12 +115,14 @@ export async function session(db: Db, opts: { now?: Date; myName?: string | null
        LEFT JOIN bi_companies co ON co.id = c.company_id
       WHERE e.status = 'active' AND coalesce(c.outreach_excluded, false) = false
         AND e.step < jsonb_array_length(s.steps)
+        AND ${PERSON_SQL}
+        AND coalesce(e.last_done_at, '-infinity') <= now() - make_interval(days => coalesce((s.steps->e.step->>'after_days')::int, 0))
         AND (
-          (e.step = 0 AND c.linkedin_status IS NULL AND $2::boolean)
-          OR (e.step >= 1 AND c.linkedin_status = 'connected'
-              AND coalesce(e.last_done_at, '-infinity') <= now() - make_interval(days => coalesce((s.steps->e.step->>'after_days')::int, 0)))
+          e.step < s.invite_step
+          OR (e.step = s.invite_step AND c.linkedin_status IS NULL AND $2::boolean)
+          OR (e.step > s.invite_step AND c.linkedin_status = 'connected')
         )
-      ORDER BY (e.step = 0), rank, e.created_at
+      ORDER BY (e.step <= s.invite_step), rank, e.created_at
       LIMIT $1`,
     [take, week < WEEKLY_INVITE_LIMIT]);
   const items = rows.map((r) => {
@@ -115,10 +131,10 @@ export async function session(db: Db, opts: { now?: Date; myName?: string | null
     const text = fillWording(String(step.text ?? "").replace(/\{\{(\w+)\}\}/g, "{$1}"), { first_name: r.first_name, name: r.name, company: searchableCompany(r.company, r.email), my_name: opts.myName });
     return {
       enrollment_id: r.enrollment_id, contact_id: r.contact_id, sequence_id: r.sequence_id, sequence: r.sequence,
-      step: r.step, steps: (r.steps ?? []).length, kind: r.step === 0 ? "invite" : "message",
+      step: r.step, steps: (r.steps ?? []).length, kind: String(step.kind ?? (r.step === Number(r.invite_step ?? 0) ? "invite" : "message")),
       name: r.name, company_name: r.company ?? null, job_title: r.title ?? null,
       linkedin_url: normalizeLinkedInUrl(r.linkedin_url), open_url: openUrlFor({ linkedin_url: r.linkedin_url, name: r.name, company: r.company, email: r.email }),
-      text: r.step === 0 ? text.slice(0, NOTE_MAX) : text,
+      text: step.kind === "invite" ? text.slice(0, NOTE_MAX) : text,
     };
   });
   return { ...base, items };
@@ -128,10 +144,11 @@ export async function session(db: Db, opts: { now?: Date; myName?: string | null
  *  sequence for them; "skipped" and "not_found" take them out of it. */
 export async function markStep(db: Db, enrollmentId: string, outcome: Outcome, who: string | null, linkedinUrl: string | null) {
   const e = (await db.query(
-    `SELECT e.id::text, e.step, e.status, e.contact_id::text, s.id::text AS sequence_id, jsonb_array_length(s.steps) AS n
+    `SELECT e.id::text, e.step, e.status, e.contact_id::text, s.id::text AS sequence_id, jsonb_array_length(s.steps) AS n,
+            s.steps->e.step->>'kind' AS step_kind, s.invite_step
        FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id = $1::uuid`, [enrollmentId])).rows[0];
   if (!e) return null;
-  const kind = e.step === 0 ? "invite" : "message";
+  const kind: StepKind = (KINDS as string[]).includes(String(e.step_kind)) ? e.step_kind : e.step === Number(e.invite_step ?? 0) ? "invite" : "message";
   await db.query(`INSERT INTO bi_li_actions (enrollment_id, sequence_id, contact_id, step, kind, outcome, done_by) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7)`,
     [e.id, e.sequence_id, e.contact_id, e.step, kind, outcome, who]);
   if (outcome === "sent") {
@@ -153,7 +170,7 @@ export async function pendingAccepts(db: Db) {
     `SELECT e.id::text AS enrollment_id, c.id::text AS contact_id, ${NAME_SQL} AS name, ${COMPANY_SQL} AS company, c.linkedin_url, c.linkedin_status_at AS invited_at, s.name AS sequence
        FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id
        JOIN bi_contacts c ON c.id = e.contact_id LEFT JOIN bi_companies co ON co.id = c.company_id
-      WHERE e.status = 'active' AND e.step >= 1 AND c.linkedin_status = 'invited'
+      WHERE e.status = 'active' AND e.step > s.invite_step AND c.linkedin_status = 'invited'
       ORDER BY c.linkedin_status_at LIMIT 300`);
   return rows.map((r) => ({ ...r, linkedin_url: normalizeLinkedInUrl(r.linkedin_url) }));
 }
