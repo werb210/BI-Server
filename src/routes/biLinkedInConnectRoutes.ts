@@ -13,6 +13,7 @@ import { logger } from "../platform/logger";
 import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
+import { connectionCount, importConnections } from "../services/linkedin/connections"; // BI_SERVER_LI_CONNECTIONS_v1
 import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, searchKey, sequenceForSearch, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
@@ -54,6 +55,8 @@ const wrapSeq = (fn: (req: Request, res: Response) => Promise<unknown>) => async
 };
 biLinkedInConnectRouter.get("/linkedin-connect/sequences", wrapSeq(async (_req, res) => { res.json({ ok: true, data: await listSequences(pool as any) }); }));
 const me = (req: Request) => ({ id: userKey(req), name: myName(req) });
+// BI_SERVER_LI_CONNECTIONS_v1 - a sequence's own invitations a day (blank = no cap of its own), 0 to 20.
+const invitesCap = (v: unknown) => (v === null || v === undefined || v === "" ? null : Math.max(0, Math.min(20, Math.floor(Number(v) || 0))));
 // The flow from the builder (an if/then graph), or the older straight-line steps.
 const flowOf = (b: any) => (b?.graph !== undefined ? cleanGraph(b.graph) : b?.steps !== undefined ? cleanSteps(b.steps) : null);
 const searchOf = (v: unknown) => { const t = String(v ?? "").trim(); if (!t) return { ok: true as const, url: null }; return searchKey(t) ? { ok: true as const, url: t.slice(0, 2000) } : { ok: false as const }; };
@@ -66,9 +69,9 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences", wrapSeq(async (req, 
   const sr = searchOf(req.body?.search_url);
   if (!sr.ok) return res.status(400).json({ ok: false, error: "bad_search", message: "That isn't a Sales Navigator search link (linkedin.com/sales/search/...)." });
   const team = [{ id: userKey(req), name: (await myProfile(pool as any, me(req))).name }].filter((t) => t.id);
-  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, graph, search_url, team, created_by)
-                              VALUES ($1, $2, '[]'::jsonb, 0, $3::jsonb, $4, $5::jsonb, $6) RETURNING id::text`,
-    [name, perDay(req.body?.daily_limit), JSON.stringify(fl.graph), sr.url, JSON.stringify(team), userKey(req)]);
+  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, graph, search_url, team, created_by, connected_only, invites_per_day)
+                              VALUES ($1, $2, '[]'::jsonb, 0, $3::jsonb, $4, $5::jsonb, $6, $7, $8) RETURNING id::text`,
+    [name, perDay(req.body?.daily_limit), JSON.stringify(fl.graph), sr.url, JSON.stringify(team), userKey(req), !!(fl.graph as any).connected_only, invitesCap(req.body?.invites_per_day)]);
   res.status(201).json({ ok: true, data: { id: r.rows[0].id } });
 }));
 biLinkedInConnectRouter.patch("/linkedin-connect/sequences/:id", wrapSeq(async (req, res) => {
@@ -84,11 +87,32 @@ biLinkedInConnectRouter.patch("/linkedin-connect/sequences/:id", wrapSeq(async (
   if (b.search_url !== undefined) { const sr = searchOf(b.search_url); if (!sr.ok) return res.status(400).json({ ok: false, error: "bad_search", message: "That isn't a Sales Navigator search link (linkedin.com/sales/search/...)." }); search = sr.url; setSearch = true; }
   const r = await pool.query(
     `UPDATE bi_li_sequences SET name = coalesce($2, name), daily_limit = coalesce($3, daily_limit), graph = coalesce($4::jsonb, graph),
-            status = coalesce($5, status), search_url = CASE WHEN $7 THEN $6 ELSE search_url END, updated_at = now() WHERE id = $1::uuid RETURNING id`,
-    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), graph, status, search, setSearch]);
+            status = coalesce($5, status), search_url = CASE WHEN $7 THEN $6 ELSE search_url END,
+            connected_only = CASE WHEN $4::jsonb IS NULL THEN connected_only ELSE coalesce(($4::jsonb->>'connected_only')::boolean, false) END,
+            invites_per_day = CASE WHEN $9 THEN $8 ELSE invites_per_day END, updated_at = now() WHERE id = $1::uuid RETURNING id`,
+    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), graph, status, search, setSearch,
+     invitesCap(b.invites_per_day), b.invites_per_day !== undefined]);
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
 }));
+// BI_SERVER_LI_CONNECTIONS_v1 - import my LinkedIn connections export (in batches of up to 1,000 rows), optionally
+// straight into a "my connections" sequence.
+biLinkedInConnectRouter.post("/linkedin-connect/connections/import", async (req: Request, res: Response) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rows.length) return res.status(400).json({ ok: false, error: "nobody", message: "No connections were read from that file." });
+  try {
+    const out = await importConnections(pool as any, rows, me(req));
+    let enrolled = 0;
+    const seq = String(req.body?.sequence_id ?? "");
+    if (UUID.test(seq) && out.contact_ids.length) enrolled = await enroll(pool as any, seq, { me: me(req), contactIds: out.contact_ids, limit: out.contact_ids.length });
+    const { contact_ids: _ids, ...rest } = out;
+    res.json({ ok: true, data: { ...rest, enrolled } });
+  } catch (err: any) {
+    if (err?.status === 400) return res.status(400).json({ ok: false, error: "bad_import", message: err.message });
+    logger.warn({ err: String(err) }, "linkedin_connections_import_failed"); res.status(500).json({ ok: false, error: "import_failed" });
+  }
+});
+biLinkedInConnectRouter.get("/linkedin-connect/connections/count", wrapSeq(async (req, res) => { res.json({ ok: true, data: { count: await connectionCount(pool as any, me(req)) } }); }));
 // BI_SERVER_LI_MY_LIMITS_v1 - my own name and daily limits.
 biLinkedInConnectRouter.get("/linkedin-connect/me", wrapSeq(async (req, res) => { res.json({ ok: true, data: await myProfile(pool as any, me(req)) }); }));
 biLinkedInConnectRouter.put("/linkedin-connect/me", wrapSeq(async (req, res) => {
@@ -114,7 +138,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/team", wrapSeq(asy
 biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/enroll", wrapSeq(async (req, res) => {
   const id = String(req.params.id);
   if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
-  const added = await enroll(pool as any, id, { audience: String(req.body?.audience ?? "lenders"), contactIds: Array.isArray(req.body?.contact_ids) ? req.body.contact_ids.map(String) : undefined, limit: Number(req.body?.limit) || undefined });
+  const added = await enroll(pool as any, id, { me: me(req), audience: String(req.body?.audience ?? "lenders"), contactIds: Array.isArray(req.body?.contact_ids) ? req.body.contact_ids.map(String) : undefined, limit: Number(req.body?.limit) || undefined });
   res.json({ ok: true, data: { added } });
 }));
 biLinkedInConnectRouter.get("/linkedin-connect/session", wrapSeq(async (req, res) => {

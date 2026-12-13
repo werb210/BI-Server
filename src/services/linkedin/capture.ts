@@ -8,7 +8,7 @@ export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: a
 export type Capture = { url?: unknown; name?: unknown; headline?: unknown; title?: unknown; company?: unknown; location?: unknown; sales_url?: unknown };
 
 const clean = (v: unknown, max = 200) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const LENDERISH = /\b(bank|bancorp|credit union|lending|lender|loan|cdfi|capital|financial|finance|funding|mortgage|community futures|savings|trust)\b/i;
+export const LENDERISH = /\b(bank|bancorp|credit union|lending|lender|loan|cdfi|capital|financial|finance|funding|mortgage|community futures|savings|trust)\b/i;
 
 /** "Ashland, Kentucky, United States" -> city, state, country. */
 export function splitLocation(loc: string): { city: string | null; state: string | null; country: string | null } {

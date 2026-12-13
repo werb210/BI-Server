@@ -12,7 +12,7 @@ export type GNode = {
   kind: NodeKind; text?: string; subject?: string; value?: number; unit?: Unit; timeout_days?: number;
   next?: string | null; yes?: string | null; no?: string | null;
 };
-export type Graph = { start: string; nodes: Record<string, GNode> };
+export type Graph = { start: string; nodes: Record<string, GNode>; connected_only?: boolean };
 
 const ALL: string[] = [...ACTION_KINDS, ...CHECK_KINDS, "wait", "end"];
 const NOTE_MAX = 200;
@@ -73,9 +73,12 @@ export function cleanGraph(raw: any): { ok: true; graph: Graph } | { ok: false; 
     if (isCheck(n.kind)) { walk(n.yes, st, s2); walk(n.no, st, s2); return; }
     walk(n.next, st, s2);
   };
-  walk(start, { invited: false, connected: false }, new Set());
+  // BI_SERVER_LI_CONNECTIONS_v1 - a sequence for people already connected starts with them connected (no invitation).
+  const connectedOnly = src.connected_only === true;
+  if (connectedOnly && invites) return { ok: false, message: "A sequence for people you're already connected with has no invitation step." };
+  walk(start, connectedOnly ? { invited: true, connected: true } : { invited: false, connected: false }, new Set());
   if (err.length) return { ok: false, ...err[0]! };
-  return { ok: true, graph: { start, nodes } };
+  return { ok: true, graph: { start, nodes, ...(connectedOnly ? { connected_only: true } : {}) } };
 }
 
 /** The earlier straight-line sequences (steps with "days after") as a graph, so they keep running. Step i is node s<i>,

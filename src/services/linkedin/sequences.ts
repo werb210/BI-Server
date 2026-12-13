@@ -54,7 +54,7 @@ export function searchKey(raw: unknown): string | null {
 
 export async function listSequences(db: Db) {
   const { rows } = await db.query(
-    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.invite_step, s.graph, s.team, s.search_url, s.created_by, s.created_at,
+    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.invite_step, s.graph, s.team, s.search_url, s.created_by, s.created_at, s.connected_only, s.invites_per_day,
             count(e.id)::int AS enrolled,
             count(e.id) FILTER (WHERE e.status = 'active')::int AS active,
             count(e.id) FILTER (WHERE e.replied_at IS NOT NULL OR e.status = 'replied')::int AS replied,
@@ -76,12 +76,29 @@ export async function listSequences(db: Db) {
 
 /** Adds people to a sequence: lenders and banks not yet invited (or just those with no email, or given ids). Someone in
  *  another running sequence is left where they are, so two people never work the same contact. */
-export async function enroll(db: Db, sequenceId: string, opts: { audience?: string; contactIds?: string[]; limit?: number; source?: string }): Promise<number> {
+export async function enroll(db: Db, sequenceId: string, opts: { audience?: string; contactIds?: string[]; limit?: number; source?: string; me?: Me }): Promise<number> {
   const limit = Math.max(1, Math.min(5000, Math.floor(Number(opts.limit) || 500)));
   const ids = (opts.contactIds ?? []).filter((x) => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 5000);
-  const seq = (await db.query(`SELECT graph, steps, invite_step FROM bi_li_sequences WHERE id = $1::uuid`, [sequenceId])).rows[0];
+  const seq = (await db.query(`SELECT graph, steps, invite_step, connected_only FROM bi_li_sequences WHERE id = $1::uuid`, [sequenceId])).rows[0];
   if (!seq) return 0;
   const start = graphOf(seq).start;
+  // BI_SERVER_LI_CONNECTIONS_v1 - "my connections": only people I imported as my connections, and they stay mine.
+  if (seq.connected_only) {
+    if (!opts.me?.id) return 0;
+    const pick = ids.length ? `AND k.contact_id = ANY($4::uuid[])` : "";
+    const r0 = await db.query(
+      `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source, assigned_to, assigned_name)
+       SELECT $1::uuid, k.contact_id, 0, $3, now(), 'connections', $5, $6
+         FROM bi_li_connections k JOIN bi_contacts c ON c.id = k.contact_id
+        WHERE k.user_id = $5 ${pick} AND coalesce(c.outreach_excluded, false) = false
+          AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x JOIN bi_li_sequences xs ON xs.id = x.sequence_id
+                           WHERE x.contact_id = c.id AND x.status = 'active' AND xs.status <> 'archived')
+        ORDER BY k.connected_on DESC NULLS LAST
+        LIMIT $2
+       ON CONFLICT (sequence_id, contact_id) DO NOTHING`,
+      [sequenceId, limit, start, ids.length ? ids : null, opts.me.id, opts.me.name ?? null]);
+    return r0.rowCount ?? 0;
+  }
   const who = ids.length ? `c.id = ANY($5::uuid[])` : `${LENDER_SQL} ${opts.audience === "no_email" ? "AND coalesce(btrim(c.email), '') = ''" : ""}`;
   const params: unknown[] = [sequenceId, limit, start, opts.source ?? (ids.length ? "picked" : "crm")];
   if (ids.length) params.push(ids);
@@ -91,6 +108,7 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
        FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id
       WHERE ${who} AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL AND ${PERSON_SQL}
         AND (c.linkedin_status IS NULL OR c.linkedin_status = 'connected')
+        AND NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id) -- someone's own connection: their connections sequence
         AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x JOIN bi_li_sequences xs ON xs.id = x.sequence_id
                          WHERE x.contact_id = c.id AND x.status = 'active' AND xs.status <> 'archived')
       ORDER BY (c.linkedin_url IS NULL), c.updated_at DESC NULLS LAST
@@ -174,7 +192,7 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   const me0: Me = opts.me ?? { id: null, name: opts.myName ?? null };
   const prof = await myProfile(db, me0);
   const me: Me = { id: me0.id, name: prof.name };
-  const all = (await db.query(`SELECT id::text, name, daily_limit, steps, invite_step, graph, team, created_by FROM bi_li_sequences WHERE status = 'active'`)).rows;
+  const all = (await db.query(`SELECT id::text, name, daily_limit, steps, invite_step, graph, team, created_by, invites_per_day FROM bi_li_sequences WHERE status = 'active'`)).rows;
   const seqs = all.filter((s) => mine(s, me)).map((s) => ({ ...s, g: graphOf(s) }));
   const c = await myCounts(db, me);
   const base = { open: isSendableAt(now, SESSION_WINDOW), hours: "Monday to Friday, 9 am to 4 pm", done_today: c.today, daily_limit: prof.actions_per_day,
@@ -202,14 +220,19 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
     .sort((a, b) => order(a.n!.kind) - order(b.n!.kind));
   const items: any[] = [];
   let invites = 0;
+  // BI_SERVER_LI_CONNECTIONS_v1 - each sequence's own invitations a day (per person), e.g. 10 from the search, 10 from the CRM.
+  const perSeq = new Map<string, number>();
+  for (const x of (await db.query(`SELECT sequence_id::text AS s, count(*)::int AS n FROM bi_li_actions WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY sequence_id`, [me.id])).rows) perSeq.set(x.s, Number(x.n));
   for (const { r, n } of due) {
     if (items.length >= take) break;
     if (n!.kind === "invite" && invites >= inviteRoom) continue;
+    const cap = byId.get(r.sequence_id)?.invites_per_day;
+    if (n!.kind === "invite" && cap != null && (perSeq.get(r.sequence_id) ?? 0) >= Number(cap)) continue;
     if (!r.assigned_to) { // claim them, so the rest of the team never gets the same person
       const cl = await db.query(`UPDATE bi_li_enrollments SET assigned_to = $2, assigned_name = $3 WHERE id = $1::uuid AND assigned_to IS NULL RETURNING id`, [r.enrollment_id, me.id, me.name]);
       if (!cl.rowCount) continue;
     }
-    if (n!.kind === "invite") invites++;
+    if (n!.kind === "invite") { invites++; perSeq.set(r.sequence_id, (perSeq.get(r.sequence_id) ?? 0) + 1); }
     const fill = (t: string) => fillWording(String(t ?? "").replace(/\{\{(\w+)\}\}/g, "{$1}"), { first_name: r.first_name, name: r.name, company: searchableCompany(r.company, r.email), my_name: me.name });
     const text = fill(n!.text ?? ""), subject = fill(n!.subject ?? "");
     items.push({
