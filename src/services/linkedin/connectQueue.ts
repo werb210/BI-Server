@@ -79,8 +79,8 @@ export async function saveConnectWording(db: Db, w: { note?: unknown; message?: 
   return connectWording(db);
 }
 
-const NAME_SQL = `coalesce(nullif(btrim(c.full_name), ''), nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''))`;
-const COMPANY_SQL = `coalesce(nullif(btrim(co.operating_name), ''), nullif(btrim(co.legal_name), ''), nullif(btrim(c.organization_name), ''))`;
+export const NAME_SQL = `coalesce(nullif(btrim(c.full_name), ''), nullif(btrim(concat_ws(' ', c.first_name, c.last_name)), ''))`;
+export const COMPANY_SQL = `coalesce(nullif(btrim(co.operating_name), ''), nullif(btrim(co.legal_name), ''), nullif(btrim(c.organization_name), ''))`;
 const REASONS = ["Lender or bank", "Broker", "Contact"];
 
 export async function dailyQueue(db: Db, opts: { userKey: string | null; noEmail?: boolean; limit?: number; myName?: string | null }) {
