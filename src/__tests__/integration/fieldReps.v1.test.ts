@@ -69,7 +69,8 @@ describe("field reps: the parts that need no database", () => {
   it("the rep sees a plain status for each contact", () => {
     expect(contactStatus({ email: "a@b.co", email_sent_at: "x", email_opened_at: "y" })).toBe("Opened the information");
     expect(contactStatus({ email: "a@b.co", email_sent_at: "x", sms_due_at: "y" })).toContain("72 hours");
-    expect(contactStatus({ email: null })).toContain("no email address");
+    expect(contactStatus({ email: null })).toBe("Not emailed by Boreal");
+    expect(contactStatus({ email: "a@b.co" })).toBe("Not emailed by Boreal"); // BI_SERVER_REP_STAGES_v1
   });
 });
 
@@ -154,13 +155,13 @@ const haveDb = !!process.env.DATABASE_URL;
   });
 
   it("a new contact is logged for the rep, tagged in the CRM, emailed once, and a text is lined up for 72 hours later", async () => {
-    const body = { full_name: "Pat Example", company_name: "First Itest Bank", email: "pat@itest.local", phone: "2125550142", source: "card" };
+    const body = { full_name: "Pat Example", company_name: "First Itest Bank", email: "pat@itest.local", phone: "2125550142", source: "card", send_info: true };
     const a = await request(app).post("/api/v1/field/contacts").set(auth()).send(body);
     expect(a.status).toBe(201);
     expect(a.body).toMatchObject({ created: true, emailed: true });
     expect(sent.emails).toHaveLength(1);
     expect(sent.emails[0].to).toBe("pat@itest.local");
-    expect(sent.mirrors[0].extra_tags).toEqual(["us_lenders", "field_rep", `rep:${rep.code}`]);
+    expect(sent.mirrors[0].extra_tags).toEqual(["us_lenders", "field_rep", `rep:${rep.code}`, "rep_managed"]);
     const row = (await pool.query(`SELECT source, sms_due_at, email_sent_at FROM bi_field_contacts WHERE id = $1::uuid`, [a.body.id])).rows[0];
     expect(row.source).toBe("card");
     expect(Math.round((new Date(row.sms_due_at).getTime() - new Date(row.email_sent_at).getTime()) / 3600_000)).toBe(72);
@@ -176,8 +177,8 @@ const haveDb = !!process.env.DATABASE_URL;
   });
 
   it("an unopened email is followed by one text; an opened one is not", async () => {
-    const quiet = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Quiet One", email: "quiet@itest.local", phone: "2125550143" });
-    const reader = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Reader One", email: "reader@itest.local", phone: "2125550144" });
+    const quiet = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Quiet One", email: "quiet@itest.local", phone: "2125550143", send_info: true });
+    const reader = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Reader One", email: "reader@itest.local", phone: "2125550144", send_info: true });
     const tok = (await pool.query(`SELECT track_token FROM bi_field_contacts WHERE id = $1::uuid`, [reader.body.id])).rows[0].track_token;
     const gif = await request(app).get(`/api/v1/field/o/${tok}.gif`);
     expect(gif.status).toBe(200);
@@ -204,7 +205,7 @@ const haveDb = !!process.env.DATABASE_URL;
   it("a contact with only a mobile number is saved without an email, and a failed email is shown as such", async () => {
     const p = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Phone Only", phone: "2125550150" });
     expect(p.body).toMatchObject({ created: true, emailed: false });
-    const b = await request(app).post("/api/v1/field/contacts").set(auth()).send({ email: "bounce@itest.local" });
+    const b = await request(app).post("/api/v1/field/contacts").set(auth()).send({ email: "bounce@itest.local", send_info: true });
     expect(b.body.emailed).toBe(false);
     const me = await request(app).get("/api/v1/field/me").set(auth());
     expect(me.body.contacts.find((c: any) => c.id === b.body.id).status).toContain("could not be sent");
@@ -222,12 +223,12 @@ const haveDb = !!process.env.DATABASE_URL;
   });
 
   it("a broker is sent to the broker page, by email and by text; a lender to the lender page", async () => {
-    const b = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Bo Broker", email: "bo@itest.local", phone: "2125550170", audience: "broker" });
+    const b = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Bo Broker", email: "bo@itest.local", phone: "2125550170", audience: "broker", send_info: true });
     expect(b.body.emailed).toBe(true);
     const mail = sent.emails[sent.emails.length - 1];
     expect(mail.text).toContain("/us-brokers?rep=" + rep.code);
     expect(mail.text).toContain("commercial loan brokers");
-    await request(app).post("/api/v1/field/contacts").set(auth()).send({ email: "len@itest.local", audience: "lender" });
+    await request(app).post("/api/v1/field/contacts").set(auth()).send({ email: "len@itest.local", audience: "lender", send_info: true });
     expect(sent.emails[sent.emails.length - 1].text).toContain("/us-lenders?rep=" + rep.code);
     await request(app).post("/api/v1/field/contacts").set(auth()).send({ email: "odd@itest.local", audience: "martian" });
     expect((await pool.query(`SELECT audience FROM bi_field_contacts WHERE email = 'odd@itest.local'`)).rows[0].audience).toBeNull();
@@ -238,6 +239,35 @@ const haveDb = !!process.env.DATABASE_URL;
     expect(me.body.links.share_broker).toContain("/us-brokers?rep=" + rep.code);
     expect(me.body.links.share_lender).toContain("/us-lenders?rep=" + rep.code);
     expect(me.body.contacts.find((c: any) => c.email === "bo@itest.local").audience).toBe("broker");
+  });
+
+  // BI_SERVER_REP_STAGES_v1 (Todd 2026-12-13) - Tony does his own outreach: Boreal sends nothing unless he asks.
+  it("a rep's contact gets nothing from Boreal, starts at Contacted, and the rep can move it along or send the information", async () => {
+    const t = await request(app).post("/api/v1/field/contacts").set(auth()).send({ full_name: "Tia Lender", company_name: "Itest SBA Bank", email: "tia@itest.local", audience: "lender" });
+    expect(t.body).toMatchObject({ created: true, emailed: false });
+    expect(sent.emails).toHaveLength(0);
+    expect(sent.mirrors[0].extra_tags).toContain("rep_managed");
+    let me = await request(app).get("/api/v1/field/me").set(auth());
+    const row = me.body.contacts.find((c: any) => c.id === t.body.id);
+    expect(row).toMatchObject({ rep_stage: "contacted", rep_stage_label: "Contacted", status: "Not emailed by Boreal" });
+    expect(me.body.stages.map((x: any) => x.key)).toEqual(["contacted", "following_up", "meeting_booked", "meeting_held", "intake_sent", "signed_up", "not_interested"]);
+
+    const moved = await request(app).patch(`/api/v1/field/contacts/${t.body.id}`).set(auth()).send({ stage: "meeting_booked", note: "Teams call Thursday" });
+    expect(moved.body).toMatchObject({ ok: true, stage: "meeting_booked", label: "Meeting booked" });
+    expect((await request(app).patch(`/api/v1/field/contacts/${t.body.id}`).set(auth()).send({ stage: "won" })).status).toBe(400);
+    expect((await request(app).patch(`/api/v1/field/contacts/00000000-0000-0000-0000-000000000000`).set(auth()).send({ stage: "contacted" })).status).toBe(404);
+    const hist = (await pool.query(`SELECT stage, note FROM bi_field_contact_stages WHERE field_contact_id = $1::uuid ORDER BY at`, [t.body.id])).rows;
+    expect(hist.map((h) => h.stage)).toEqual(["contacted", "meeting_booked"]);
+    expect(hist[1].note).toBe("Teams call Thursday");
+
+    const info = await request(app).post(`/api/v1/field/contacts/${t.body.id}/send-info`).set(auth()).send({});
+    expect(info.body).toMatchObject({ ok: true, result: "sent" });
+    expect(sent.emails).toHaveLength(1);
+    expect(sent.emails[0].to).toBe("tia@itest.local");
+    expect((await request(app).post(`/api/v1/field/contacts/${t.body.id}/send-info`).set(auth()).send({})).body.result).toBe("already");
+    expect(sent.emails).toHaveLength(1);
+    me = await request(app).get("/api/v1/field/me").set(auth());
+    expect(me.body.contacts.find((c: any) => c.id === t.body.id).rep_stage_label).toBe("Meeting booked");
   });
 
   it("staff see each rep's counts and contacts, and a switched-off rep can no longer sign in", async () => {

@@ -314,7 +314,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
   const due = await db.query(
     `SELECT m.id, m.flow_id, m.contact_id, m.email, m.track, m.next_key, m.failures, m.round,
             f.name AS flow_name, f.emails, f.from_name, f.reply_to, f.link_url, f.booking_url,
-            c.first_name, c.full_name, c.organization_name, c.email AS contact_email, c.secondary_email
+            c.first_name, c.full_name, c.organization_name, c.email AS contact_email, c.secondary_email, c.tags AS contact_tags
        FROM bi_flow_members m
        JOIN bi_flows f ON f.id = m.flow_id AND f.status = 'active'
        LEFT JOIN bi_contacts c ON c.id = m.contact_id
@@ -332,6 +332,8 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
     const round = Number(row.round ?? 1);
     const to = String((round >= 2 ? row.email : row.contact_email) ?? "").trim();
     if (!to || !to.includes("@")) { await stop(row.id, "no_email"); continue; }
+    // BI_SERVER_REP_STAGES_v1 - a rep took this person over: Boreal stops writing to them.
+    if (Array.isArray(row.contact_tags) && row.contact_tags.includes("rep_managed")) { await stop(row.id, "rep_managed"); continue; }
     if (await suppressed(db, row.contact_id, to)) { await stop(row.id, "unsubscribed_or_bounced"); continue; }
     const content = isFlowKey(key) ? (row.emails ?? {})[key] : null;
     if (!content?.subject || !content?.body) { await stop(row.id, "no_email_wording"); continue; }
@@ -471,7 +473,7 @@ export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ 
   if (!isSendableAt(now, FLOW_WINDOW)) return out;
   const due = await db.query(
     `SELECT m.id, m.flow_id, m.contact_id, m.email, m.round, f.name AS flow_name, f.emails->'x1' AS x1, f.from_name, f.reply_to,
-            f.link_url, f.booking_url, c.first_name, c.full_name, c.organization_name, c.email AS contact_email
+            f.link_url, f.booking_url, c.first_name, c.full_name, c.organization_name, c.email AS contact_email, c.tags AS contact_tags
        FROM bi_flow_members m
        JOIN bi_flows f ON f.id = m.flow_id AND f.status = 'active' AND f.emails ? 'x1'
        LEFT JOIN bi_contacts c ON c.id = m.contact_id
@@ -488,6 +490,7 @@ export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ 
     const to = String((Number(row.round ?? 1) >= 2 ? row.email : row.contact_email) ?? row.email ?? "").trim();
     if (!x1.subject || !x1.body) { await done("no_wording"); continue; }
     if (!to.includes("@")) { await done("no_email"); continue; }
+    if (Array.isArray(row.contact_tags) && row.contact_tags.includes("rep_managed")) { await done("rep_managed"); continue; } // BI_SERVER_REP_STAGES_v1
     if (await suppressed(db, row.contact_id, to)) { await done("unsubscribed_or_bounced"); continue; }
     const full = String(row.full_name ?? "").trim();
     const merge = {

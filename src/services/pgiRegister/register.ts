@@ -7,6 +7,7 @@
 // Being emailed alone does not register a firm. The register date is frozen when the firm goes on.
 // Brokers are left off until Todd settles the broker arrangement with Craig.
 import crypto from "node:crypto";
+import { repStageLabel, repStageRank } from "../fieldReps"; // BI_SERVER_REP_STAGES_v1
 
 export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 
@@ -20,11 +21,13 @@ export async function syncRegister(db: Db): Promise<number> {
      SELECT DISTINCT ON (s.company_id) s.company_id, s.at, s.reason, s.rep_id
        FROM (
          -- BI_SERVER_REP_REGISTER_v1 - a bank or lender a field rep met in person; brokers stay off.
-         SELECT c.company_id, f.created_at AS at, 'met ' || r.full_name AS reason, f.rep_id
+         -- BI_SERVER_REP_STAGES_v1 - on the register as soon as the rep enters it (Todd 2026-12-13); "other" (law firms) stays off.
+         -- The reason names no rep: PGI's page never shows who the rep is (rep_name is staff only).
+         SELECT c.company_id, f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
            FROM bi_field_contacts f
            JOIN bi_field_reps r ON r.id = f.rep_id
            JOIN bi_contacts c ON c.id = f.contact_id
-          WHERE c.company_id IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') <> 'broker'
+          WHERE c.company_id IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') NOT IN ('broker', 'other')
             AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
          UNION ALL
          -- BI_SERVER_MARKETING_EVENTS_v1 - a lender or bank person met at one of our events; brokers stay off.
@@ -73,19 +76,28 @@ export type RegisterRow = {
   stage: string; people: RegisterPerson[];
   /** BI_SERVER_REP_REGISTER_v1 - the field rep credited with the introduction (staff only; not on PGI's page). */
   rep_id: string | null; rep_name: string | null;
+  /** BI_SERVER_REP_STAGES_v1 - the furthest stage the rep has recorded for anyone at the firm. */
+  rep_stage: string | null;
 };
 
 const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
 const minIso = (...v: Array<string | null>): string | null => v.filter(Boolean).sort()[0] ?? null;
 
 /** The furthest point the firm has reached, in plain words. */
-export function stageOf(r: Pick<RegisterRow, "intake_sent" | "intake_opened" | "first_demo" | "first_call" | "first_replied" | "first_clicked">): string {
+export function stageOf(r: Pick<RegisterRow, "intake_sent" | "intake_opened" | "first_demo" | "first_call" | "first_replied" | "first_clicked"> & { rep_stage?: string | null }): string {
+  // BI_SERVER_REP_STAGES_v1 - the rep's own record counts too; the further of the two is shown.
+  const rs = r.rep_stage ?? null, rank = repStageRank(rs);
+  if (rs === "signed_up") return "Partner signed up";
   if (r.intake_sent) return "Intake sent";
+  if (rs === "intake_sent") return "Partner intake sent";
   if (r.intake_opened) return "Intake opened";
+  if (rs === "meeting_held") return "Meeting held";
   if (r.first_demo) return "Demo";
   if (r.first_call) return "Call or meeting";
+  if (rank >= repStageRank("meeting_booked")) return repStageLabel(rs)!;
   if (r.first_replied) return "Replied";
   if (r.first_clicked) return "Clicked";
+  if (rs) return repStageLabel(rs) ?? "Engaged";
   return "Engaged";
 }
 
@@ -116,6 +128,14 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
        FROM bi_partner_intakes WHERE company_id = ANY($1::uuid[]) ORDER BY submitted_at DESC NULLS LAST`,
     [ids],
   );
+  const repStages = await db.query(
+    `SELECT c.company_id::text, f.rep_stage FROM bi_field_contacts f JOIN bi_contacts c ON c.id = f.contact_id
+      WHERE c.company_id = ANY($1::uuid[]) AND f.rep_stage IS NOT NULL`, [ids]);
+  const furthest = new Map<string, string>();
+  for (const x of repStages.rows) {
+    const cur = furthest.get(x.company_id);
+    if (!cur || repStageRank(x.rep_stage) > repStageRank(cur)) furthest.set(x.company_id, x.rep_stage);
+  }
   const byFirm = new Map<string, RegisterPerson[]>();
   for (const p of people.rows) {
     const list = byFirm.get(p.company_id) ?? [];
@@ -139,7 +159,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
       intake_sent: minIso(first("intake_sent"), ...intakes.map((x) => iso(x.submitted_at))),
       existing_agreement: intakes.find((x) => x.existing_agreement !== null)?.existing_agreement ?? null,
       existing_agreement_with: intakes.find((x) => x.existing_agreement_with)?.existing_agreement_with ?? null,
-      stage: "", people: ps, rep_id: f.rep_id ?? null, rep_name: f.rep_name ?? null,
+      stage: "", people: ps, rep_id: f.rep_id ?? null, rep_name: f.rep_name ?? null, rep_stage: furthest.get(f.company_id) ?? null,
     };
     row.stage = stageOf(row);
     return row;
@@ -234,13 +254,15 @@ export type RepContactRow = {
   title: string | null; email: string | null; phone_e164: string | null; source: string; added_at: string;
   emailed: string | null; opened: string | null; clicked: string | null; replied: string | null; call: string | null;
   intake_opened: string | null; intake_sent: string | null; on_register: boolean; registered_at: string | null; credited_to_rep: boolean; stage: string;
+  rep_stage: string | null; rep_stage_label: string | null; rep_stage_at: string | null;
 };
 export async function repContacts(db: Db, repId?: string | null): Promise<RepContactRow[]> {
   const r = await db.query(
     `SELECT f.id::text, f.rep_id::text, fr.full_name AS rep_name, f.audience, f.full_name, coalesce(nullif(f.company_name, ''), co.legal_name) AS company_name,
             f.title, f.email, f.phone_e164, f.source, f.created_at, coalesce(e.sent_at, f.email_sent_at) AS emailed,
             coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at, e.met_at) AS call_at,
-            i.opened_at AS intake_opened, i.submitted_at AS intake_sent, pr.registered_at, pr.rep_id::text AS register_rep
+            i.opened_at AS intake_opened, i.submitted_at AS intake_sent, pr.registered_at, pr.rep_id::text AS register_rep,
+            f.rep_stage, f.rep_stage_at
        FROM bi_field_contacts f
        JOIN bi_field_reps fr ON fr.id = f.rep_id
        LEFT JOIN bi_contacts c ON c.id = f.contact_id
@@ -259,8 +281,11 @@ export async function repContacts(db: Db, repId?: string | null): Promise<RepCon
       emailed: iso(x.emailed), opened: iso(x.opened), clicked: iso(x.clicked_at), replied: iso(x.replied_at), call: iso(x.call_at),
       intake_opened: iso(x.intake_opened), intake_sent: iso(x.intake_sent), on_register: !!x.registered_at, registered_at: iso(x.registered_at),
       credited_to_rep: !!x.register_rep && x.register_rep === x.rep_id, stage: "",
+      rep_stage: x.rep_stage ?? null, rep_stage_label: repStageLabel(x.rep_stage), rep_stage_at: iso(x.rep_stage_at),
     };
-    row.stage = row.intake_sent ? "Intake sent" : row.intake_opened ? "Intake opened" : row.call ? "Call or meeting" : row.replied ? "Replied"
+    row.stage = row.rep_stage_label && repStageRank(row.rep_stage) >= 0 && !row.intake_sent && !row.intake_opened ? row.rep_stage_label // BI_SERVER_REP_STAGES_v1
+      : row.rep_stage === "not_interested" ? "Not interested"
+      : row.intake_sent ? "Intake sent" : row.intake_opened ? "Intake opened" : row.call ? "Call or meeting" : row.replied ? "Replied"
       : row.clicked ? "Clicked" : row.opened ? "Opened" : row.emailed ? "Emailed" : "Added";
     return row;
   });

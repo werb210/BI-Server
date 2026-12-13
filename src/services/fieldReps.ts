@@ -73,8 +73,19 @@ export function readRepToken(token: string): string | null {
 export const repPageUrl = (code: string) => `${SITE()}/rep/${encodeURIComponent(code)}`;
 /** What the rep's QR code opens: the public information page, credited to the rep. */
 // BI_SERVER_FIELD_AUDIENCE_v1 - lenders and brokers each have their own information page.
-export type Audience = "lender" | "broker";
-export const audienceOf = (raw: unknown): Audience | null => (raw === "lender" || raw === "broker" ? raw : null);
+export type Audience = "lender" | "broker" | "other";
+// BI_SERVER_REP_STAGES_v1 - "other" (a law firm, an adviser): tracked for the rep, never a lender, never on the register.
+export const audienceOf = (raw: unknown): Audience | null => (raw === "lender" || raw === "broker" || raw === "other" ? raw : null);
+
+// BI_SERVER_REP_STAGES_v1 (Todd 2026-12-13) - where the rep says a contact is. Order matters: later is further along.
+export const REP_STAGES = [
+  ["contacted", "Contacted"], ["following_up", "Following up"], ["meeting_booked", "Meeting booked"], ["meeting_held", "Meeting held"],
+  ["intake_sent", "Partner intake sent"], ["signed_up", "Partner signed up"], ["not_interested", "Not interested"],
+] as const;
+export type RepStage = (typeof REP_STAGES)[number][0];
+export const repStageOf = (raw: unknown): RepStage | null => (REP_STAGES.some(([k]) => k === raw) ? (raw as RepStage) : null);
+export const repStageLabel = (k: string | null | undefined): string | null => REP_STAGES.find(([x]) => x === k)?.[1] ?? null;
+export const repStageRank = (k: string | null | undefined): number => (k === "not_interested" ? -1 : REP_STAGES.findIndex(([x]) => x === k));
 /** Lender page, broker page, or (when we do not know) the page where the visitor says which they are. */
 export const audiencePath = (a?: Audience | null) => (a === "broker" ? "/us-brokers" : a === "lender" ? "/us-lenders" : "/us");
 // BI_SERVER_US_LENDER_LINK_HOW_v1 - lender links land on "How to become a partner".
@@ -105,7 +116,8 @@ export function cleanContact(raw: ContactInput): { ok: true; value: CleanContact
 
 export type FollowUpDeps = {
   sendEmail: (m: { to: string; subject: string; html: string; text: string }) => Promise<unknown>;
-  mirror: (c: CleanContact, rep: Rep) => Promise<string | null>;
+  /** repManaged: the rep does the outreach, so the contact is kept out of Boreal's email flows. */
+  mirror: (c: CleanContact, rep: Rep, opts?: { repManaged?: boolean }) => Promise<string | null>;
   now?: () => Date;
 };
 
@@ -120,13 +132,13 @@ export function followUpEmail(c: CleanContact, rep: Rep, token: string, source: 
   const hi = firstName(c.full_name) ? `Hi ${firstName(c.full_name)},` : "Hello,";
   const why = source === "qr"
     ? "Thanks for your interest in Personal Guarantee Insurance. Here is the information you asked for."
-    : `${rep.full_name} passed your details to us after you met. Here is the information on Personal Guarantee Insurance.`;
+    : `${rep.full_name} passed your details to us after speaking with you. Here is the information on Personal Guarantee Insurance.`;
   const info = contactInfoUrl(rep.code, token, c.audience), book = bookUrl(rep.code);
   const lines = [
     hi, "", why, "",
     REP_PGI_LINE, // BI_SERVER_PGI_COMPLIANCE_v1
     "", `${c.audience === "broker" ? "The details for commercial loan brokers" : c.audience === "lender" ? "The details for banks and lenders" : "The details for banks, lenders and brokers"}: ${info}`, `Book a 15-minute call or a Teams meeting: ${book}`, "Or call us at (866) 631-8939.",
-    "", "Boreal Risk Management", "", `You are getting this one email because ${source === "qr" ? "you asked for it on our page" : `you met ${rep.full_name}`}. If you would rather not hear from us, reply with "unsubscribe".`, MAIL_ADDRESS,
+    "", "Boreal Risk Management", "", `You are getting this one email because ${source === "qr" ? "you asked for it on our page" : `you spoke with ${rep.full_name}`}. If you would rather not hear from us, reply with "unsubscribe".`, MAIL_ADDRESS,
   ];
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;color:#0b1f3a;max-width:600px">
 <p>${esc(hi)}</p><p>${esc(why)}</p>
@@ -134,7 +146,7 @@ export function followUpEmail(c: CleanContact, rep: Rep, token: string, source: 
 <p><a href="${esc(info)}" style="display:inline-block;background:#0b1f3a;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold">See the details for lenders and brokers</a></p>
 <p><a href="${esc(book)}" style="color:#0b1f3a;font-weight:bold">Book a 15-minute call or a Teams meeting</a>, or call us at (866) 631-8939.</p>
 <p>Boreal Risk Management</p>
-<p style="font-size:12px;color:#475569">You are getting this one email because ${esc(source === "qr" ? "you asked for it on our page" : `you met ${rep.full_name}`)}. If you would rather not hear from us, reply with "unsubscribe".<br>${esc(MAIL_ADDRESS)}</p>
+<p style="font-size:12px;color:#475569">You are getting this one email because ${esc(source === "qr" ? "you asked for it on our page" : `you spoke with ${rep.full_name}`)}. If you would rather not hear from us, reply with "unsubscribe".<br>${esc(MAIL_ADDRESS)}</p>
 <img src="${esc(API())}/api/v1/field/o/${esc(token)}.gif" width="1" height="1" alt="" style="display:block;border:0">
 </div>`;
   return { subject: "Personal Guarantee Insurance: the details for lenders and brokers", html, text: lines.join("\n") };
@@ -147,7 +159,10 @@ export function followUpSms(rep: Rep, token: string, audience?: Audience | null)
 
 /** Logs a contact against the rep (one row per rep and email, or rep and phone), tags the CRM contact, and sends the
  *  information email once. Returns the row and whether it was new. */
-export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: "card" | "manual" | "qr", deps: FollowUpDeps): Promise<{ id: string; created: boolean; emailed: boolean }> {
+/** BI_SERVER_REP_STAGES_v1 - sendInfo: the rep ticked "email them the PGI information". Contacts a rep adds get nothing
+ *  from Boreal otherwise (the rep does the outreach); people who asked on the QR page still get the one email. */
+export type AddOptions = { sendInfo?: boolean; stage?: RepStage | null };
+export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: "card" | "manual" | "qr", deps: FollowUpDeps, opts: AddOptions = {}): Promise<{ id: string; created: boolean; emailed: boolean }> {
   const now = (deps.now ?? (() => new Date()))();
   const found = await db.query(
     `SELECT id::text, track_token, email_sent_at FROM bi_field_contacts
@@ -168,13 +183,16 @@ export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: 
       [rep.id, c.full_name, c.company_name, c.title, c.email, c.phone_e164, c.notes, source, token, c.audience ?? null]);
     id = ins.rows[0].id;
   }
+  const stage = opts.stage ?? (created && source !== "qr" ? "contacted" : null);
+  if (stage) await setRepStage(db, id, stage, null);
   try {
-    const contactId = await deps.mirror(c, rep);
+    const contactId = await deps.mirror(c, rep, { repManaged: source !== "qr" });
     if (contactId) await db.query(`UPDATE bi_field_contacts SET contact_id = $2::uuid WHERE id = $1::uuid`, [id, contactId]);
   } catch (err) { logger.warn({ err: String(err), field_contact_id: id }, "[field-reps] CRM tag failed"); }
 
   let emailed = false;
-  if (c.email && !alreadyEmailed && !pgiMarketingHeld()) { // BI_SERVER_PGI_MARKETING_HOLD_v1
+  const wanted = source === "qr" || opts.sendInfo === true; // BI_SERVER_REP_STAGES_v1
+  if (wanted && c.email && !alreadyEmailed && !pgiMarketingHeld()) { // BI_SERVER_PGI_MARKETING_HOLD_v1
     const m = followUpEmail(c, rep, token, source);
     try {
       await deps.sendEmail({ to: c.email, ...m });
@@ -190,6 +208,33 @@ export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: 
     }
   }
   return { id, created, emailed };
+}
+
+/** BI_SERVER_REP_STAGES_v1 - records the rep's stage for a contact (and keeps the history). */
+export async function setRepStage(db: Q, fieldContactId: string, stage: RepStage, note: string | null): Promise<void> {
+  await db.query(`UPDATE bi_field_contacts SET rep_stage = $2, rep_stage_at = now(), updated_at = now() WHERE id = $1::uuid`, [fieldContactId, stage]);
+  await db.query(`INSERT INTO bi_field_contact_stages (field_contact_id, stage, note) VALUES ($1::uuid, $2, $3)`, [fieldContactId, stage, note]);
+}
+
+/** BI_SERVER_REP_STAGES_v1 - the rep asked for the information email to go to one contact already on their list. */
+export async function sendInfoNow(db: Q, rep: Rep, fieldContactId: string, deps: FollowUpDeps): Promise<"sent" | "already" | "no_email" | "held" | "failed"> {
+  const r = await db.query(
+    `SELECT id::text, full_name, company_name, title, email, phone_e164, notes, audience, source, track_token, email_sent_at
+       FROM bi_field_contacts WHERE id = $1::uuid AND rep_id = $2::uuid`, [fieldContactId, rep.id]);
+  const row = r.rows[0];
+  if (!row) return "failed";
+  if (row.email_sent_at) return "already";
+  if (!row.email) return "no_email";
+  if (pgiMarketingHeld()) return "held";
+  const c: CleanContact = { full_name: row.full_name, company_name: row.company_name, title: row.title, email: row.email, phone_e164: row.phone_e164, notes: row.notes, audience: audienceOf(row.audience) };
+  try {
+    await deps.sendEmail({ to: row.email, ...followUpEmail(c, rep, row.track_token, row.source) });
+    await db.query(`UPDATE bi_field_contacts SET email_sent_at = now(), email_error = NULL, updated_at = now() WHERE id = $1::uuid`, [row.id]);
+    return "sent";
+  } catch (err) {
+    await db.query(`UPDATE bi_field_contacts SET email_error = $2 WHERE id = $1::uuid`, [row.id, String(err instanceof Error ? err.message : err).slice(0, 300)]);
+    return "failed";
+  }
 }
 
 /** The email was opened (the tracking image loaded) or its link was followed: no text will follow. */

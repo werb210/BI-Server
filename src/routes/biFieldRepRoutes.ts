@@ -29,7 +29,7 @@ import { sendBiMarketingEmail } from "../services/biSendgridService";
 import { sendOutreachSms } from "../services/smsService";
 import {
   EMAIL_RE, MAX_PIN_TRIES, PIN_LOCK_MINUTES, addFieldContact, bookUrl, cleanContact, hashPin, markOpened, newPin, newRepCode, pinMatches, pinMessage, PIN_RESEND_MINUTES,
-  readRepToken, repPageUrl, repShareUrl, runFollowUpSmsTick, signRepToken, validRepCode, type CleanContact, type FollowUpDeps, type Q, type Rep,
+  readRepToken, repPageUrl, repShareUrl, runFollowUpSmsTick, signRepToken, validRepCode, REP_STAGES, repStageLabel, repStageOf, sendInfoNow, setRepStage, type CleanContact, type FollowUpDeps, type Q, type Rep,
 } from "../services/fieldReps";
 
 import {
@@ -48,12 +48,14 @@ const AGREEMENT_COLS = "agreement_required, agreement_group_id, agreement_invite
 
 export const followUpDeps: FollowUpDeps = {
   sendEmail: (m) => sendBiMarketingEmail({ to: m.to, subject: m.subject, html: m.html, text: m.text }),
-  mirror: async (c: CleanContact, rep: Rep) => {
+  mirror: async (c: CleanContact, rep: Rep, opts?: { repManaged?: boolean }) => {
     const r = await mirrorToContact({
       source: "applicant", full_name: c.full_name || c.email || c.phone_e164 || "Event contact", email: c.email, phone_e164: c.phone_e164,
       company_name: c.company_name, lifecycle_stage: "lead", // BI_SERVER_REP_REGISTER_v1 - tagged by who they are, so lenders reach the lender flow and the register and
       // brokers do not (every rep contact used to be tagged us_lenders, brokers included).
-      extra_tags: [...(c.audience === "broker" ? ["broker"] : c.audience === "lender" ? ["lender", "us_lenders"] : ["us_lenders"]), "field_rep", `rep:${rep.code}`],
+      extra_tags: [...(c.audience === "broker" ? ["broker"] : c.audience === "lender" ? ["lender", "us_lenders"] : c.audience === "other" ? [] : ["us_lenders"]), "field_rep", `rep:${rep.code}`,
+        // BI_SERVER_REP_STAGES_v1 - the rep does the outreach: kept out of Boreal's email flows.
+        ...(opts?.repManaged ? ["rep_managed"] : [])],
     });
     return r.contact_id;
   },
@@ -179,14 +181,14 @@ fieldPublicRouter.get("/field/agreement-link", repLimiter, async (req: Request, 
 });
 
 const CONTACT_COLS = `id::text, audience, full_name, company_name, title, email, phone_e164, notes, source, created_at,
-  email_sent_at, email_opened_at, email_error, sms_due_at, sms_sent_at`;
+  email_sent_at, email_opened_at, email_error, sms_due_at, sms_sent_at, rep_stage, rep_stage_at`;
 /** What the rep sees beside each contact. */
 export function contactStatus(c: { email?: string | null; email_sent_at?: unknown; email_opened_at?: unknown; email_error?: unknown; sms_sent_at?: unknown; sms_due_at?: unknown }): string {
   if (c.email_opened_at) return "Opened the information";
   if (c.sms_sent_at) return "Emailed, then texted";
   if (c.email_sent_at) return c.sms_due_at ? "Emailed - a text follows if it is not opened in 72 hours" : "Emailed";
   if (c.email_error) return "Email could not be sent - we will follow up by hand";
-  return c.email ? "Saved" : "Saved - no email address, we will follow up by phone";
+  return "Not emailed by Boreal"; // BI_SERVER_REP_STAGES_v1 - the rep does the outreach
 }
 
 fieldPublicRouter.get("/field/me", repLimiter, requireRep, requireSigned, async (req: Request, res: Response) => {
@@ -201,7 +203,8 @@ fieldPublicRouter.get("/field/me", repLimiter, requireRep, requireSigned, async 
     links: { share: repShareUrl(rep.code), share_lender: repShareUrl(rep.code, "lender"), share_broker: repShareUrl(rep.code, "broker"), book: bookUrl(rep.code) },
     counts: { total: rows.length, opened: rows.filter((r) => r.email_opened_at).length, registered: progress.filter((p) => p.on_register && p.credited_to_rep).length },
     // BI_SERVER_REP_REGISTER_v1 - the rep sees how far each contact has got and whether it is on the PGI register in their name.
-    contacts: rows.map((r) => { const p = byId.get(r.id); return { ...r, status: contactStatus(r), stage: p?.stage ?? null, on_register: !!(p?.on_register && p?.credited_to_rep) }; }),
+    contacts: rows.map((r) => { const p = byId.get(r.id); return { ...r, status: contactStatus(r), stage: p?.stage ?? null, rep_stage_label: repStageLabel(r.rep_stage), on_register: !!(p?.on_register && p?.credited_to_rep) }; }),
+    stages: REP_STAGES.map(([key, label]) => ({ key, label })), // BI_SERVER_REP_STAGES_v1
   });
 });
 
@@ -210,8 +213,32 @@ fieldPublicRouter.post("/field/contacts", repLimiter, requireRep, requireSigned,
   const c = cleanContact(req.body ?? {});
   if (!c.ok) return res.status(400).json({ ok: false, error: "invalid", message: c.message });
   const source = req.body?.source === "card" ? "card" : "manual";
-  const out = await addFieldContact(db(), rep, c.value, source, followUpDeps);
+  const out = await addFieldContact(db(), rep, c.value, source, followUpDeps, { sendInfo: req.body?.send_info === true, stage: repStageOf(req.body?.stage) });
   res.status(out.created ? 201 : 200).json({ ok: true, ...out });
+});
+
+// BI_SERVER_REP_STAGES_v1 - the rep moves a contact to a new stage (with an optional note).
+fieldPublicRouter.patch("/field/contacts/:id", repLimiter, requireRep, requireSigned, async (req: Request, res: Response) => {
+  const rep = (req as any).rep as Rep;
+  const id = String(req.params.id ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ ok: false, error: "not_found", message: "That contact is not on your list." });
+  const own = await db().query(`SELECT id FROM bi_field_contacts WHERE id = $1::uuid AND rep_id = $2::uuid`, [id, rep.id]);
+  if (!own.rows[0]) return res.status(404).json({ ok: false, error: "not_found", message: "That contact is not on your list." });
+  const stage = repStageOf(req.body?.stage);
+  if (!stage) return res.status(400).json({ ok: false, error: "invalid", message: "Pick a stage." });
+  const note = String(req.body?.note ?? "").replace(/\s+/g, " ").trim().slice(0, 1000) || null;
+  await setRepStage(db(), id, stage, note);
+  res.json({ ok: true, stage, label: repStageLabel(stage) });
+});
+
+// BI_SERVER_REP_STAGES_v1 - the rep asks for the PGI information email to go to one contact.
+fieldPublicRouter.post("/field/contacts/:id/send-info", repLimiter, requireRep, requireSigned, async (req: Request, res: Response) => {
+  const rep = (req as any).rep as Rep;
+  const id = String(req.params.id ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ ok: false, error: "not_found", message: "That contact is not on your list." });
+  const out = await sendInfoNow(db(), rep, id, followUpDeps);
+  const msg: Record<string, string> = { sent: "Sent.", already: "They already have it.", no_email: "There is no email address for them.", held: "Boreal's PGI emails are paused just now.", failed: "It could not be sent. Try again later." };
+  res.status(out === "sent" || out === "already" ? 200 : out === "failed" ? 502 : 409).json({ ok: out === "sent" || out === "already", result: out, message: msg[out] });
 });
 
 // A business card photo, read into fields. The photo is not kept.
