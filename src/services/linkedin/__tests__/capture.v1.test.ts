@@ -1,6 +1,6 @@
 // BI_SERVER_LINKEDIN_CAPTURE_v1
 import { describe, expect, it } from "vitest";
-import { saveCapture, splitLocation, titleFromHeadline } from "../capture";
+import { saveCapture, saveCaptureList, splitLocation, titleFromHeadline } from "../capture";
 
 function fakeDb(state: { contacts: any[]; companies: any[] }) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
@@ -50,5 +50,20 @@ describe("Save to Boreal CRM from LinkedIn", () => {
 
   it("refuses a page that is not a profile", async () => {
     await expect(saveCapture(fakeDb({ contacts: [], companies: [] }) as any, { url: "https://www.linkedin.com/feed/", name: "x" }, { id: null, name: null })).rejects.toThrow(/LinkedIn profile/);
+  });
+
+  // BI_SERVER_SALESNAV_CAPTURE_v1
+  it("saves the people on a Sales Navigator results page without a profile link, and skips anyone unreadable", async () => {
+    const db = fakeDb({ contacts: [], companies: [] });
+    const r = await saveCaptureList(db as any, [
+      { sales_url: "https://www.linkedin.com/sales/lead/ACwAAA,NAME_SEARCH,abc?_ntb=x", name: "Sarika Sikand", title: "VP, SBA Business Development", company: "SBA Lafayette", location: "Woodbridge, New Jersey, United States" },
+      { sales_url: "https://www.linkedin.com/sales/lead/ACwBBB", name: "", company: "Nobody Bank" },
+      { url: "https://example.com/x", name: "No Link" },
+    ], { id: "u1", name: "Todd" });
+    expect(r).toMatchObject({ saved: 1, added: 1, companies_added: 1, skipped: 2, contact_ids: ["c-new"] });
+    const ins = db.calls.find((c) => c.sql.includes("INSERT INTO bi_contacts"))!;
+    expect(ins.params[6]).toBeNull(); // no linkedin.com/in/ link
+    expect(ins.params[0]).toBe("Sarika Sikand");
+    expect(db.calls.some((c) => c.sql.includes("FROM bi_contacts WHERE lower(rtrim(linkedin_url"))).toBe(false);
   });
 });

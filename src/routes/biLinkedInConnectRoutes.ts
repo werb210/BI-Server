@@ -12,7 +12,7 @@ import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
-import { saveCapture } from "../services/linkedin/capture";
+import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
 import { OUTCOMES, cleanSteps, enroll, listSequences, markAccepted, markStep, pendingAccepts, perDay, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
@@ -123,6 +123,19 @@ biLinkedInConnectRouter.post("/linkedin-connect/capture", async (req: Request, r
     if (err?.status === 400) return res.status(400).json({ ok: false, error: "bad_capture", message: err.message });
     logger.warn({ err }, "linkedin_capture_failed"); res.status(500).json({ ok: false, error: "capture_failed" });
   }
+});
+
+// BI_SERVER_SALESNAV_CAPTURE_v1 - a Sales Navigator results page: { people: [...], sequence_id? }.
+biLinkedInConnectRouter.post("/linkedin-connect/capture-list", async (req: Request, res: Response) => {
+  const people = Array.isArray(req.body?.people) ? req.body.people : [];
+  if (!people.length) return res.status(400).json({ ok: false, error: "nobody", message: "No people were read from that page." });
+  try {
+    const out = await saveCaptureList(pool as any, people, { id: userKey(req), name: myName(req) });
+    let enrolled = 0;
+    const seq = String(req.body?.sequence_id ?? "");
+    if (UUID.test(seq) && out.contact_ids.length) enrolled = await enroll(pool as any, seq, { contactIds: out.contact_ids, limit: out.contact_ids.length });
+    res.json({ ok: true, data: { ...out, enrolled } });
+  } catch (err) { logger.warn({ err: String(err) }, "linkedin_capture_list_failed"); res.status(500).json({ ok: false, error: "capture_failed" }); }
 });
 
 export const biLinkedInServiceRouter = express.Router();
