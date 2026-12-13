@@ -84,8 +84,8 @@ export function pinMessage(rep: { full_name: string; code: string }, pin: string
     sms: `Your new PIN is ${pin}. Your page: ${url}`,
   };
 }
-export function signRepToken(repId: string): string {
-  return jwt.sign({ kind: "field_rep", rep_id: repId }, getJwtSecret(), { expiresIn: REP_SIGN_IN_DAYS * 24 * 60 * 60, audience: AUD });
+export function signRepToken(repId: string, seconds: number = REP_SIGN_IN_DAYS * 24 * 60 * 60): string {
+  return jwt.sign({ kind: "field_rep", rep_id: repId }, getJwtSecret(), { expiresIn: seconds, audience: AUD });
 }
 export function readRepToken(token: string): string | null {
   try {
