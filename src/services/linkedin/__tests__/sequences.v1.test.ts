@@ -2,7 +2,7 @@
 // database answers by SQL content.
 import { describe, expect, it } from "vitest";
 import { advance, cleanGraph, defaultGraph, graphFromSteps, nodeForStep, replyTarget, type Graph } from "../sequenceGraph";
-import { INVITES_PER_DAY, MAX_PER_DAY, cleanSteps, markAccepted, markReplied, markStep, perDay, searchKey, session } from "../sequences";
+import { INVITES_PER_DAY, MAX_PER_DAY, enroll, cleanSteps, markAccepted, markReplied, markStep, perDay, searchKey, session } from "../sequences";
 
 const MON_10AM = new Date("2026-12-14T16:00:00Z"); // Monday 10:00 in Regina (UTC-6)
 const SAT = new Date("2026-12-12T16:00:00Z");
@@ -68,11 +68,14 @@ describe("the if/then graph", () => {
   });
 });
 
-function fakeDb(o: { staff?: any; seqs?: any[]; counts?: { today?: number; invites_today?: number; invites_week?: number }; rows?: any[]; facts?: any[]; enrollment?: any; claimedBy?: Record<string, string> }) {
+function fakeDb(o: { perSeq?: any[]; enrollSeq?: any; staff?: any; seqs?: any[]; counts?: { today?: number; invites_today?: number; invites_week?: number }; rows?: any[]; facts?: any[]; enrollment?: any; claimedBy?: Record<string, string> }) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   return { calls, query: async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
     if (sql.includes("FROM bi_li_staff WHERE user_id")) return { rows: o.staff ? [o.staff] : [] };
+    if (sql.includes("WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY sequence_id")) return { rows: o.perSeq ?? [] };
+    if (sql.includes("SELECT graph, steps, invite_step, connected_only FROM bi_li_sequences")) return { rows: o.enrollSeq ? [o.enrollSeq] : [] };
+    if (sql.includes("INSERT INTO bi_li_enrollments")) return { rows: [], rowCount: 7 };
     if (sql.includes("FROM bi_li_sequences WHERE status = 'active'")) return { rows: o.seqs ?? [] };
     if (sql.includes("FROM bi_li_actions WHERE outcome = 'sent' AND done_by")) return { rows: [{ today: 0, invites_today: 0, invites_week: 0, ...o.counts }] };
     if (sql.includes("c.linkedin_status_at, coalesce(btrim(c.email)")) return { rows: o.facts ?? [] };
@@ -178,6 +181,32 @@ describe("marking steps", () => {
     const db = fakeDb({ enrollment: { id: "e1", contact_id: "c1", sequence_id: "s1", step: 1, node_id: "acc" } });
     await markAccepted(db, "e1", TODD);
     expect(db.calls.find((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status"))!.params[1]).toBe("connected");
+  });
+});
+
+describe("connections and per-sequence limits", () => {
+  const CONN: Graph = { start: "m1", connected_only: true, nodes: { m1: { kind: "message", text: "Hi {first_name}", next: "r" }, r: { kind: "if_replied", timeout_days: 5, yes: "e", no: "m2" }, m2: { kind: "message", text: "Following up", next: "e" }, e: { kind: "end" } } };
+  it("a sequence for my connections can start with a message, and has no invitation", () => {
+    expect(cleanGraph(CONN).ok).toBe(true);
+    expect(cleanGraph({ ...CONN, connected_only: false }).ok).toBe(false); // a message to strangers
+    expect(cleanGraph({ ...CONN, nodes: { ...CONN.nodes, i: { kind: "invite", text: "x", next: "m1" } }, start: "i" }).ok).toBe(false);
+  });
+  it("my connections go only to me", async () => {
+    const db = fakeDb({ enrollSeq: { graph: CONN, connected_only: true } });
+    expect(await enroll(db as any, "s9", { me: TODD })).toBe(7);
+    const ins = db.calls.find((c) => c.sql.includes("INSERT INTO bi_li_enrollments"))!;
+    expect(ins.sql).toContain("FROM bi_li_connections k");
+    expect(ins.params.slice(4)).toEqual([TODD.id, TODD.name]);
+  });
+  it("other sequences leave out people who are someone's own connection", async () => {
+    const db = fakeDb({ enrollSeq: { graph: TODDS, connected_only: false } });
+    await enroll(db as any, "s1", { audience: "lenders" });
+    expect(db.calls.find((c) => c.sql.includes("INSERT INTO bi_li_enrollments"))!.sql).toContain("NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id)");
+  });
+  it("each sequence's own invitations a day: 10 from the search, then none more from it today", async () => {
+    const rows = [row(1), row(2), row(3)];
+    const s = await session(fakeDb({ seqs: [{ ...SEQ, invites_per_day: 10 }], rows, perSeq: [{ s: "s1", n: 9 }] }), { now: MON_10AM, me: TODD });
+    expect(s.items.filter((x: any) => x.kind === "invite")).toHaveLength(1);
   });
 });
 
