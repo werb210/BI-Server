@@ -1,90 +1,182 @@
-// BI_SERVER_LINKEDIN_SEQUENCES_v1 - LinkedFusion-style sequences, done by a person. The fake database answers by SQL.
+// BI_SERVER_LINKEDIN_SEQUENCES_v1 / BI_SERVER_LI_IF_THEN_v1 - if/then LinkedIn sequences worked by a team. The fake
+// database answers by SQL content.
 import { describe, expect, it } from "vitest";
-import { cleanSteps, markAccepted, markStep, perDay, session } from "../sequences";
+import { advance, cleanGraph, defaultGraph, graphFromSteps, nodeForStep, replyTarget, type Graph } from "../sequenceGraph";
+import { INVITES_PER_DAY, MAX_PER_DAY, cleanSteps, markAccepted, markReplied, markStep, perDay, searchKey, session } from "../sequences";
 
 const MON_10AM = new Date("2026-12-14T16:00:00Z"); // Monday 10:00 in Regina (UTC-6)
 const SAT = new Date("2026-12-12T16:00:00Z");
 const MON_5PM = new Date("2026-12-14T23:00:00Z");
+const H = 3_600_000, D = 24 * H;
+const TODD = { id: "u-todd", name: "Todd W" }, ANDREW = { id: "u-andrew", name: "Andrew P" };
 
-function fakeDb(o: { seqs?: any[]; today?: number; week?: number; rows?: any[]; enrollment?: any }) {
+// Todd's example: invite -> if accepted (4 days) -> Yes: wait 2 hours, message 2 / No: message 3 (InMail) -> end.
+const TODDS: Graph = { start: "inv", nodes: {
+  inv: { kind: "invite", text: "Hi {first_name}", next: "acc" },
+  acc: { kind: "if_accepted", timeout_days: 4, yes: "w", no: "m3" },
+  w: { kind: "wait", value: 2, unit: "hours", next: "m2" },
+  m2: { kind: "message", text: "Thanks {first_name}", next: "end" },
+  m3: { kind: "inmail", subject: "PGI", text: "Hi {first_name}", next: "end" },
+  end: { kind: "end" },
+} };
+const facts = (o: Partial<Parameters<typeof advance>[2]> = {}) => ({ now: 0, nodeAt: 0, connected: false, connectedAt: null, replied: false, repliedAt: null, hasEmail: false, ...o });
+
+describe("the if/then graph", () => {
+  it("accepts Todd's example and the ready-made one", () => {
+    expect(cleanGraph(TODDS).ok).toBe(true);
+    expect(cleanGraph(defaultGraph()).ok).toBe(true);
+  });
+  it("keeps LinkedIn's rules: messages only after Yes, one invitation, the note within 200, no loops", () => {
+    const bad = (nodes: any, start = Object.keys(nodes)[0]) => cleanGraph({ start, nodes });
+    expect(bad({ m: { kind: "message", text: "hi", next: null } }).ok).toBe(false); // message to a stranger
+    expect(bad({ i: { kind: "invite", text: "x", next: "a" }, a: { kind: "if_accepted", yes: null, no: "m" }, m: { kind: "message", text: "hi" } }).ok).toBe(false); // message on the No path
+    expect(bad({ i: { kind: "invite", text: "x".repeat(201) } }).ok).toBe(false);
+    expect(bad({ i: { kind: "invite", text: "x", next: "j" }, j: { kind: "invite", text: "y" } }).ok).toBe(false);
+    expect(bad({ a: { kind: "wait", value: 1, next: "b" }, b: { kind: "visit", next: "a" } }).ok).toBe(false); // loop
+    expect(bad({ a: { kind: "if_accepted", yes: null, no: null } }).ok).toBe(false); // check with no invitation before it
+    expect(bad({ i: { kind: "invite", text: "x", next: "e" }, e: { kind: "email", text: "", next: null } }).ok).toBe(false); // email needs wording
+    expect(bad({ i: { kind: "inmail", text: "Hi", next: null } }).ok).toBe(true); // InMail can go to anyone
+  });
+  it("accepted -> waits 2 hours from the acceptance, then message 2", () => {
+    expect(advance(TODDS, "acc", facts({ now: 1 * D, connected: false }))).toEqual({ node: "acc", at: 0, done: false }); // still waiting
+    const r = advance(TODDS, "acc", facts({ now: 1 * D, connected: true, connectedAt: 1 * D }));
+    expect(r).toEqual({ node: "w", at: 1 * D, done: false });
+    expect(advance(TODDS, "w", facts({ now: 1 * D + 2 * H, nodeAt: 1 * D })).node).toBe("m2");
+  });
+  it("not accepted after 4 days -> message 3", () => {
+    expect(advance(TODDS, "acc", facts({ now: 4 * D }))).toEqual({ node: "m3", at: 4 * D, done: false });
+  });
+  it("if has email, end", () => {
+    const g = defaultGraph();
+    expect(advance(g, "hasEmail", facts({ hasEmail: true })).node).toBe("email");
+    expect(advance(g, "hasEmail", facts({ hasEmail: false })).node).toBe("task");
+    expect(advance(g, "end", facts()).done).toBe(true);
+  });
+  it("a reply goes to the nearest 'If they replied' ahead (or none)", () => {
+    expect(replyTarget(defaultGraph(), "m2")).toBe("rep");
+    expect(replyTarget(TODDS, "m2")).toBeNull();
+  });
+  it("older straight-line sequences become a graph and keep their place", () => {
+    const steps = [{ kind: "invite", after_days: 0, text: "Hi" }, { kind: "message", after_days: 2, text: "Thanks" }];
+    const g = graphFromSteps(steps, 0);
+    expect(cleanGraph(g).ok).toBe(true);
+    expect(g.start).toBe("s0");
+    expect(nodeForStep(steps, 0, 1)).toBe("acc");
+    expect(advance(g, "acc", facts({ now: 1 * D, connected: true, connectedAt: 0 })).node).toBe("w1");
+    expect(cleanSteps(steps).ok).toBe(true);
+    expect(cleanSteps([{ kind: "message", text: "Hi" }]).ok).toBe(false);
+  });
+});
+
+function fakeDb(o: { seqs?: any[]; counts?: { today?: number; invites_today?: number; invites_week?: number }; rows?: any[]; facts?: any[]; enrollment?: any; claimedBy?: Record<string, string> }) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   return { calls, query: async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
     if (sql.includes("FROM bi_li_sequences WHERE status = 'active'")) return { rows: o.seqs ?? [] };
-    if (sql.includes("FROM bi_li_actions WHERE outcome = 'sent'")) return { rows: [{ n: o.today ?? 0 }] };
-    if (sql.includes("interval '7 days'")) return { rows: [{ n: o.week ?? 0 }] };
-    if (sql.includes("FROM bi_li_enrollments e") && sql.includes("ORDER BY (e.step <= s.invite_step)")) return { rows: (o.rows ?? []).slice(0, Number(params[0])) };
+    if (sql.includes("FROM bi_li_actions WHERE outcome = 'sent' AND done_by")) return { rows: [{ today: 0, invites_today: 0, invites_week: 0, ...o.counts }] };
+    if (sql.includes("c.linkedin_status_at, coalesce(btrim(c.email)")) return { rows: o.facts ?? [] };
+    if (sql.includes("ORDER BY (e.assigned_to IS NULL), rank")) return { rows: o.rows ?? [] };
+    if (sql.includes("SET assigned_to = $2, assigned_name = $3 WHERE id = $1::uuid AND assigned_to IS NULL")) {
+      const taken = o.claimedBy?.[String(params[0])]; return { rows: [], rowCount: taken ? 0 : 1 };
+    }
     if (sql.includes("FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id")) return { rows: o.enrollment ? [o.enrollment] : [] };
-    if (sql.includes("SELECT id::text, contact_id::text, sequence_id::text, step FROM bi_li_enrollments")) return { rows: o.enrollment ? [o.enrollment] : [] };
+    if (sql.includes("SELECT id::text, contact_id::text, sequence_id::text, step, node_id FROM bi_li_enrollments")) return { rows: o.enrollment ? [o.enrollment] : [] };
     if (sql.includes("INSERT INTO bi_li_actions") || sql.includes("UPDATE bi_li_enrollments")) return { rows: [], rowCount: 1 };
     if (sql.includes("UPDATE bi_contacts SET linkedin_status")) return { rows: [{ id: params[0], linkedin_status: params[1], linkedin_url: params[3], first_name: "Jane", full_name: "Jane Doe", organization_name: "First Bank", email: null }] };
     if (sql.includes("bi_linkedin_connect_settings")) return { rows: [] };
-    throw new Error("unexpected " + sql);
+    throw new Error("unexpected " + sql.slice(0, 120));
   } };
 }
-const SEQ = { id: "s1", name: "PGI lenders", daily_limit: 35, steps: [] };
-const row = (i: number, step = 0) => ({ enrollment_id: `e${i}`, step, invite_step: 0, sequence_id: "s1", sequence: "PGI lenders", contact_id: `c${i}`, name: `Jane ${i}`, first_name: "Jane", title: null, email: null, linkedin_url: null, company: "First Bank", rank: 0,
-  steps: [{ kind: "invite", after_days: 0, text: "Hi {{first_name}}, PGI for {{company}}." }, { kind: "message", after_days: 2, text: "Thanks for connecting, {{first_name}}." }] });
+const SEQ = { id: "s1", name: "PGI lenders", graph: TODDS, team: [TODD, ANDREW], created_by: TODD.id };
+const row = (i: number, node = "inv", assigned: string | null = null) => ({ enrollment_id: `e${i}`, node_id: node, assigned_to: assigned, sequence_id: "s1", sequence: "PGI lenders",
+  contact_id: `c${i}`, name: `Jane ${i}`, first_name: "Jane", title: null, email: null, linkedin_url: null, linkedin_sales_url: null, linkedin_status: null, company: "First Bank", rank: 0 });
 
-describe("LinkedIn sequences", () => {
-  it("one invitation; view profile and follow before it, messages after it; the note within LinkedIn's limit", () => {
-    const ok = cleanSteps([{ kind: "visit" }, { kind: "follow", after_days: 1 }, { kind: "invite", after_days: 1, text: "Hi {first_name}" }, { kind: "message", after_days: 3, text: "Thanks" }]);
-    expect(ok.ok && ok.steps.map((s) => [s.kind, s.after_days])).toEqual([["visit", 0], ["follow", 1], ["invite", 1], ["message", 3]]);
-    expect(ok.ok && ok.invite_step).toBe(2);
-    expect(cleanSteps([{ kind: "invite", text: "x".repeat(201) }]).ok).toBe(false);
-    expect(cleanSteps([{ kind: "invite", text: "Hi" }, { kind: "message", after_days: 2, text: "" }]).ok).toBe(false);
-    expect(cleanSteps([{ kind: "message", text: "Hi" }]).ok).toBe(false); // no invitation
-    expect(cleanSteps([{ kind: "message", text: "Hi" }, { kind: "invite", text: "x" }]).ok).toBe(false); // message before it
-    expect(cleanSteps([{ kind: "invite", text: "x" }, { kind: "visit" }]).ok).toBe(false); // visit after it
-    expect(cleanSteps([{ kind: "invite", text: "x" }, { kind: "invite", text: "y" }]).ok).toBe(false);
-  });
-  it("30-40 a day: never more than 40", () => {
-    expect(perDay(35)).toBe(35);
+describe("the session", () => {
+  it("40 actions a day, 20 invitations a day each", () => {
+    expect(MAX_PER_DAY).toBe(40);
+    expect(INVITES_PER_DAY).toBe(20);
     expect(perDay(500)).toBe(40);
-    expect(perDay(undefined)).toBe(35);
   });
   it("is closed on weekends and after 4 pm", async () => {
     for (const t of [SAT, MON_5PM]) {
-      const s = await session(fakeDb({ seqs: [SEQ], rows: [row(1)] }), { now: t });
+      const s = await session(fakeDb({ seqs: [SEQ], rows: [row(1)] }), { now: t, me: TODD });
       expect(s.open).toBe(false);
       expect(s.items).toHaveLength(0);
     }
   });
-  it("gives who is due with the wording filled in, and stops at the day's limit", async () => {
-    const rows = Array.from({ length: 20 }, (_, i) => row(i));
-    const s = await session(fakeDb({ seqs: [SEQ], rows, today: 30 }), { now: MON_10AM, take: 10 });
-    expect(s.open).toBe(true);
-    expect(s.items).toHaveLength(5); // 35 - 30 done today
-    expect(s.items[0]).toMatchObject({ kind: "invite", text: "Hi Jane, PGI for First Bank." });
-    expect((await session(fakeDb({ seqs: [SEQ], rows, today: 35 }), { now: MON_10AM })).items).toHaveLength(0);
+  it("gives each step with its link and wording; messages first; invitations stop at 20 a day", async () => {
+    const rows = [...Array.from({ length: 8 }, (_, i) => row(i)), row(50, "m2", TODD.id), row(51, "m3", TODD.id)];
+    const s = await session(fakeDb({ seqs: [SEQ], rows, counts: { invites_today: 17 } }), { now: MON_10AM, me: TODD, take: 10 });
+    expect(s.items.map((x: any) => x.kind)).toEqual(["message", "inmail", "invite", "invite", "invite"]);
+    expect(s.items[0]).toMatchObject({ text: "Thanks Jane", open_url: expect.stringContaining("linkedin.com/search/results/people") });
+    expect(s.items[1].open_url).toContain("linkedin.com/sales/search/people?keywords=");
+    expect(s.items[2]).toMatchObject({ text: "Hi Jane" });
   });
-  it("leaves invitations out once LinkedIn's weekly limit is reached", async () => {
-    const db = fakeDb({ seqs: [SEQ], rows: [row(1, 1)], week: 100 });
-    await session(db, { now: MON_10AM });
-    expect(db.calls.find((c) => c.sql.includes("ORDER BY (e.step <= s.invite_step)"))!.params[1]).toBe(false);
+  it("stops at 40 actions a day", async () => {
+    const s = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", TODD.id)], counts: { today: 40 } }), { now: MON_10AM, me: TODD });
+    expect(s.items).toHaveLength(0);
   });
-  it("marking an invitation sent records it on the contact and moves on; replied ends the sequence", async () => {
-    const db = fakeDb({ enrollment: { id: "e1", step: 0, status: "active", contact_id: "c1", sequence_id: "s1", n: 2, step_kind: "invite", invite_step: 0 } });
-    expect(await markStep(db, "e1", "sent", "u1", null)).toMatchObject({ kind: "invite", outcome: "sent" });
-    expect(db.calls.some((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status") && c.params[1] === "invited")).toBe(true);
-    const db2 = fakeDb({ enrollment: { id: "e1", step: 1, status: "active", contact_id: "c1", sequence_id: "s1", n: 2, step_kind: "message", invite_step: 0 } });
-    await markStep(db2, "e1", "replied", "u1", null);
-    expect(db2.calls.some((c) => c.sql.includes("UPDATE bi_li_enrollments SET status") && c.params[1] === "replied")).toBe(true);
+  it("team: a person Andrew already took is never given to Todd", async () => {
+    const db = fakeDb({ seqs: [SEQ], rows: [row(1), row(2)], claimedBy: { e1: ANDREW.id } });
+    const s = await session(db, { now: MON_10AM, me: TODD });
+    expect(s.items.map((x: any) => x.enrollment_id)).toEqual(["e2"]);
+    // only my own or unclaimed people are even looked at
+    expect(db.calls.find((c) => c.sql.includes("ORDER BY (e.assigned_to IS NULL), rank"))!.params[1]).toBe(TODD.id);
   });
-  it("a view-profile step before the invitation just moves on (no invitation recorded)", async () => {
-    const db = fakeDb({ enrollment: { id: "e1", step: 0, status: "active", contact_id: "c1", sequence_id: "s1", n: 3, step_kind: "visit", invite_step: 1 } });
-    expect(await markStep(db, "e1", "sent", "u1", null)).toMatchObject({ kind: "visit", outcome: "sent" });
-    expect(db.calls.some((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status"))).toBe(false);
+  it("only sequences I'm on the team for", async () => {
+    const s = await session(fakeDb({ seqs: [{ ...SEQ, team: [ANDREW] }], rows: [row(1)] }), { now: MON_10AM, me: TODD });
+    expect(s.sequences).toBe(0);
+    expect(s.items).toHaveLength(0);
   });
-  it("only people are due, never a contact named after its firm", async () => {
-    const db = fakeDb({ seqs: [SEQ], rows: [row(1)] });
-    await session(db, { now: MON_10AM });
-    expect(db.calls.find((c) => c.sql.includes("ORDER BY (e.step <= s.invite_step)"))!.sql).toContain("NOT IN (lower(btrim(coalesce(co.operating_name");
+  it("moves people through waits and checks before listing them", async () => {
+    const db = fakeDb({ seqs: [SEQ], rows: [], facts: [{ id: "e9", sequence_id: "s1", node_id: "acc", node_at: new Date(MON_10AM.getTime() - 5 * D), linkedin_status: "invited", has_email: false }] });
+    await session(db, { now: MON_10AM, me: TODD });
+    const up = db.calls.find((c) => c.sql.includes("SET node_id = $2, node_at = $3"))!;
+    expect(up.params.slice(0, 2)).toEqual(["e9", "m3"]); // not accepted in 4 days -> InMail
   });
-  it("marking accepted connects the contact and starts the message clock", async () => {
-    const db = fakeDb({ enrollment: { id: "e1", contact_id: "c1", sequence_id: "s1", step: 1 } });
-    expect(await markAccepted(db, "e1", "u1")).toEqual({ ok: true });
-    expect(db.calls.some((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status") && c.params[1] === "connected")).toBe(true);
-    expect(db.calls.some((c) => c.sql.includes("'accept', 'accepted'"))).toBe(true);
+  it("an invitation to someone already connected is passed over", async () => {
+    const db = fakeDb({ seqs: [SEQ], rows: [], facts: [{ id: "e8", sequence_id: "s1", node_id: "inv", node_at: new Date(MON_10AM.getTime() - 3 * H), linkedin_status: "connected", linkedin_status_at: new Date(MON_10AM.getTime() - 3 * H) }] });
+    await session(db, { now: MON_10AM, me: TODD });
+    expect(db.calls.find((c) => c.sql.includes("SET node_id = $2, node_at = $3"))!.params[1]).toBe("m2"); // accepted 3 h ago, waited 2 h
+  });
+});
+
+describe("marking steps", () => {
+  const ENR = { id: "e1", step: 0, status: "active", node_id: "inv", contact_id: "c1", sequence_id: "s1", graph: TODDS };
+  it("an invitation sent records it on the contact and moves to the next step", async () => {
+    const db = fakeDb({ enrollment: ENR });
+    await markStep(db, "e1", "sent", TODD, "https://www.linkedin.com/in/jane");
+    expect(db.calls.find((c) => c.sql.includes("INSERT INTO bi_li_actions"))!.params).toEqual(["e1", "s1", "c1", 0, "invite", "sent", TODD.id, "inv"]);
+    expect(db.calls.find((c) => c.sql.includes("SET node_id = $2, node_at = now()"))!.params.slice(0, 2)).toEqual(["e1", "acc"]);
+    expect(db.calls.find((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status"))!.params[1]).toBe("invited");
+  });
+  it("a reply with no 'If they replied' ahead ends it for them", async () => {
+    const db = fakeDb({ enrollment: { ...ENR, node_id: "m2" } });
+    await markReplied(db, "e1", TODD);
+    const up = db.calls.find((c) => c.sql.includes("SET replied_at"))!;
+    expect(up.params).toEqual(["e1", null]);
+  });
+  it("a reply goes to 'If they replied' when there is one", async () => {
+    const db = fakeDb({ enrollment: { ...ENR, graph: defaultGraph(), node_id: "m4" } });
+    await markReplied(db, "e1", TODD);
+    expect(db.calls.find((c) => c.sql.includes("SET replied_at"))!.params).toEqual(["e1", null]); // m4 -> end, nothing ahead
+    const db2 = fakeDb({ enrollment: { ...ENR, graph: defaultGraph(), node_id: "m2" } });
+    await markReplied(db2, "e1", TODD);
+    expect(db2.calls.find((c) => c.sql.includes("SET replied_at"))!.params).toEqual(["e1", "rep"]);
+  });
+  it("accepted connects the contact (If accepted then takes Yes)", async () => {
+    const db = fakeDb({ enrollment: { id: "e1", contact_id: "c1", sequence_id: "s1", step: 1, node_id: "acc" } });
+    await markAccepted(db, "e1", TODD);
+    expect(db.calls.find((c) => c.sql.includes("UPDATE bi_contacts SET linkedin_status"))!.params[1]).toBe("connected");
+  });
+});
+
+describe("Sales Navigator search link", () => {
+  it("is the same search whatever page or session", () => {
+    const a = "https://www.linkedin.com/sales/search/people?query=(filters%3AList((type%3ATITLE)))&sessionId=abc&page=2";
+    const b = "https://www.linkedin.com/sales/search/people?page=5&query=(filters%3AList((type%3ATITLE)))&sessionId=zzz";
+    expect(searchKey(a)).toBe(searchKey(b));
+    expect(searchKey("https://www.linkedin.com/in/jane")).toBeNull();
+    expect(searchKey("https://evil.com/sales/search/people?query=x")).toBeNull();
   });
 });

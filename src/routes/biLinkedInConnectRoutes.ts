@@ -13,7 +13,7 @@ import { logger } from "../platform/logger";
 import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
-import { OUTCOMES, cleanSteps, enroll, listSequences, markAccepted, markStep, pendingAccepts, perDay, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1
+import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, pendingAccepts, perDay, searchKey, sequenceForSearch, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,29 +53,56 @@ const wrapSeq = (fn: (req: Request, res: Response) => Promise<unknown>) => async
   try { await fn(req, res); } catch (err) { logger.warn({ err: String(err) }, "linkedin_sequences_failed"); res.status(500).json({ ok: false, error: "sequences_failed" }); }
 };
 biLinkedInConnectRouter.get("/linkedin-connect/sequences", wrapSeq(async (_req, res) => { res.json({ ok: true, data: await listSequences(pool as any) }); }));
+const me = (req: Request) => ({ id: userKey(req), name: myName(req) });
+// The flow from the builder (an if/then graph), or the older straight-line steps.
+const flowOf = (b: any) => (b?.graph !== undefined ? cleanGraph(b.graph) : b?.steps !== undefined ? cleanSteps(b.steps) : null);
+const searchOf = (v: unknown) => { const t = String(v ?? "").trim(); if (!t) return { ok: true as const, url: null }; return searchKey(t) ? { ok: true as const, url: t.slice(0, 2000) } : { ok: false as const }; };
+biLinkedInConnectRouter.get("/linkedin-connect/sequences/default-graph", (_req, res) => { res.json({ ok: true, data: defaultGraph() }); });
 biLinkedInConnectRouter.post("/linkedin-connect/sequences", wrapSeq(async (req, res) => {
   const name = String(req.body?.name ?? "").trim().slice(0, 120);
   if (!name) return res.status(400).json({ ok: false, error: "name_required", message: "Give the sequence a name." });
-  const st = cleanSteps(req.body?.steps);
-  if (!st.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: st.message });
-  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, created_by) VALUES ($1, $2, $3::jsonb, $4, $5) RETURNING id::text`,
-    [name, perDay(req.body?.daily_limit), JSON.stringify(st.steps), st.invite_step, userKey(req)]);
+  const fl = flowOf(req.body) ?? cleanGraph(defaultGraph());
+  if (!fl.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: fl.message, node: (fl as any).node ?? null });
+  const sr = searchOf(req.body?.search_url);
+  if (!sr.ok) return res.status(400).json({ ok: false, error: "bad_search", message: "That isn't a Sales Navigator search link (linkedin.com/sales/search/...)." });
+  const team = [{ id: userKey(req), name: myName(req) }].filter((t) => t.id);
+  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, graph, search_url, team, created_by)
+                              VALUES ($1, $2, '[]'::jsonb, 0, $3::jsonb, $4, $5::jsonb, $6) RETURNING id::text`,
+    [name, perDay(req.body?.daily_limit), JSON.stringify(fl.graph), sr.url, JSON.stringify(team), userKey(req)]);
   res.status(201).json({ ok: true, data: { id: r.rows[0].id } });
 }));
 biLinkedInConnectRouter.patch("/linkedin-connect/sequences/:id", wrapSeq(async (req, res) => {
   const id = String(req.params.id);
   if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
   const b = req.body ?? {};
-  let steps: string | null = null, inviteStep: number | null = null;
-  if (b.steps !== undefined) { const st = cleanSteps(b.steps); if (!st.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: st.message }); steps = JSON.stringify(st.steps); inviteStep = st.invite_step; }
+  let graph: string | null = null;
+  const fl = flowOf(b);
+  if (fl) { if (!fl.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: fl.message, node: (fl as any).node ?? null }); graph = JSON.stringify(fl.graph); }
   const status = b.status === undefined ? null : ["active", "paused", "archived"].includes(String(b.status)) ? String(b.status) : "";
   if (status === "") return res.status(400).json({ ok: false, error: "bad_status" });
+  let search: string | null = null, setSearch = false;
+  if (b.search_url !== undefined) { const sr = searchOf(b.search_url); if (!sr.ok) return res.status(400).json({ ok: false, error: "bad_search", message: "That isn't a Sales Navigator search link (linkedin.com/sales/search/...)." }); search = sr.url; setSearch = true; }
   const r = await pool.query(
-    `UPDATE bi_li_sequences SET name = coalesce($2, name), daily_limit = coalesce($3, daily_limit), steps = coalesce($4::jsonb, steps),
-            status = coalesce($5, status), invite_step = coalesce($6, invite_step), updated_at = now() WHERE id = $1::uuid RETURNING id`,
-    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), steps, status, inviteStep]);
+    `UPDATE bi_li_sequences SET name = coalesce($2, name), daily_limit = coalesce($3, daily_limit), graph = coalesce($4::jsonb, graph),
+            status = coalesce($5, status), search_url = CASE WHEN $7 THEN $6 ELSE search_url END, updated_at = now() WHERE id = $1::uuid RETURNING id`,
+    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), graph, status, search, setSearch]);
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
+}));
+// Team: Todd and Andrew both join a sequence; each person in it is then worked by one of them only.
+biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/team", wrapSeq(async (req, res) => {
+  const id = String(req.params.id), uid = userKey(req);
+  if (!UUID.test(id) || !uid) return res.status(404).json({ ok: false, error: "not_found" });
+  const join = req.body?.join !== false;
+  const r = await pool.query(
+    `UPDATE bi_li_sequences SET team = CASE WHEN $3 THEN
+              (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) || jsonb_build_array(jsonb_build_object('id', $2::text, 'name', $4::text))
+            ELSE (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) END,
+            updated_at = now() WHERE id = $1::uuid RETURNING team`, [id, uid, join, myName(req)]);
+  if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
+  // Leaving hands back the people not yet invited, so the rest of the team picks them up.
+  if (!join) await pool.query(`UPDATE bi_li_enrollments SET assigned_to = NULL, assigned_name = NULL WHERE sequence_id = $1::uuid AND assigned_to = $2 AND step = 0`, [id, uid]);
+  res.json({ ok: true, data: { team: r.rows[0].team } });
 }));
 biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/enroll", wrapSeq(async (req, res) => {
   const id = String(req.params.id);
@@ -84,7 +111,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/enroll", wrapSeq(a
   res.json({ ok: true, data: { added } });
 }));
 biLinkedInConnectRouter.get("/linkedin-connect/session", wrapSeq(async (req, res) => {
-  res.json({ ok: true, data: await session(pool as any, { myName: myName(req), take: Number(req.query.take) || undefined }) });
+  res.json({ ok: true, data: await session(pool as any, { me: me(req), take: Number(req.query.take) || undefined }) });
 }));
 biLinkedInConnectRouter.post("/linkedin-connect/session/:enrollmentId", wrapSeq(async (req, res) => {
   const id = String(req.params.enrollmentId);
@@ -92,15 +119,22 @@ biLinkedInConnectRouter.post("/linkedin-connect/session/:enrollmentId", wrapSeq(
   const outcome = String(req.body?.outcome ?? "");
   if (!(OUTCOMES as readonly string[]).includes(outcome)) return res.status(400).json({ ok: false, error: "bad_outcome" });
   const url = req.body?.linkedin_url ? normalizeLinkedInUrl(req.body.linkedin_url) : null; // a search-page link is simply left out
-  const r = await markStep(pool as any, id, outcome as any, userKey(req), url);
+  const r = await markStep(pool as any, id, outcome as any, me(req), url);
   if (!r) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true, data: r });
 }));
-biLinkedInConnectRouter.get("/linkedin-connect/pending-accepts", wrapSeq(async (_req, res) => { res.json({ ok: true, data: await pendingAccepts(pool as any) }); }));
+biLinkedInConnectRouter.get("/linkedin-connect/pending-accepts", wrapSeq(async (req, res) => { res.json({ ok: true, data: await pendingAccepts(pool as any, me(req)) }); }));
 biLinkedInConnectRouter.post("/linkedin-connect/pending-accepts/:enrollmentId", wrapSeq(async (req, res) => {
   const id = String(req.params.enrollmentId);
   if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
-  const r = await markAccepted(pool as any, id, userKey(req));
+  const r = await markAccepted(pool as any, id, me(req));
+  if (!r) return res.status(404).json({ ok: false, error: "not_found" });
+  res.json({ ok: true });
+}));
+biLinkedInConnectRouter.post("/linkedin-connect/enrollments/:enrollmentId/replied", wrapSeq(async (req, res) => {
+  const id = String(req.params.enrollmentId);
+  if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
+  const r = await markReplied(pool as any, id, me(req));
   if (!r) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
 }));
@@ -132,9 +166,11 @@ biLinkedInConnectRouter.post("/linkedin-connect/capture-list", async (req: Reque
   try {
     const out = await saveCaptureList(pool as any, people, { id: userKey(req), name: myName(req) });
     let enrolled = 0;
-    const seq = String(req.body?.sequence_id ?? "");
-    if (UUID.test(seq) && out.contact_ids.length) enrolled = await enroll(pool as any, seq, { contactIds: out.contact_ids, limit: out.contact_ids.length });
-    res.json({ ok: true, data: { ...out, enrolled } });
+    // BI_SERVER_LI_IF_THEN_v1 - the page's own search link picks the sequence when one was set up with that search.
+    let seq = String(req.body?.sequence_id ?? "");
+    if (!UUID.test(seq)) seq = (await sequenceForSearch(pool as any, req.body?.page_url)) ?? "";
+    if (UUID.test(seq) && out.contact_ids.length) enrolled = await enroll(pool as any, seq, { contactIds: out.contact_ids, limit: out.contact_ids.length, source: "sales_navigator" });
+    res.json({ ok: true, data: { ...out, enrolled, sequence_id: UUID.test(seq) ? seq : null } });
   } catch (err) { logger.warn({ err: String(err) }, "linkedin_capture_list_failed"); res.status(500).json({ ok: false, error: "capture_failed" }); }
 });
 

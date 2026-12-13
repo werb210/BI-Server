@@ -81,15 +81,17 @@ export async function saveCapture(db: Db, input: Capture, who: { id: string | nu
       [name, first ?? null, rest.join(" ") || null, title, companyId, company, url, loc.city, loc.state, loc.country, lender ? ["lender"] : [], lender ? "lender" : null]);
     contact = { id: ins.rows[0].id, full_name: name };
     contactAdded = true;
+    if (salesUrl) await db.query(`UPDATE bi_contacts SET linkedin_sales_url = $2 WHERE id = $1::uuid`, [contact.id, salesUrl]); // BI_SERVER_LI_IF_THEN_v1 - InMail opens their lead page
   } else {
     const oldCo = String(contact.organization_name ?? "").trim();
     if (company && (companyId !== contact.company_id) && oldCo.toLowerCase() !== company.toLowerCase()) moved = { from: oldCo || null, to: company };
     await db.query(
       `UPDATE bi_contacts SET linkedin_url = coalesce($2, linkedin_url), title = coalesce($3, title),
               company_id = coalesce($4::uuid, company_id), organization_name = coalesce($5, organization_name),
-              city = coalesce($6, city), state = coalesce($7, state), country = coalesce($8, country), updated_at = now()
+              city = coalesce($6, city), state = coalesce($7, state), country = coalesce($8, country),
+              linkedin_sales_url = coalesce($9, linkedin_sales_url), updated_at = now()
         WHERE id = $1::uuid`,
-      [contact.id, url, title, companyId, company, loc.city, loc.state, loc.country]);
+      [contact.id, url, title, companyId, company, loc.city, loc.state, loc.country, salesUrl]);
   }
 
   // 4. A note on the contact, and the PGI register for a lender or bank they moved to.
