@@ -5,7 +5,7 @@
 import { normalizeLinkedInUrl } from "./connectQueue";
 
 export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
-export type Capture = { url?: unknown; name?: unknown; headline?: unknown; title?: unknown; company?: unknown; location?: unknown };
+export type Capture = { url?: unknown; name?: unknown; headline?: unknown; title?: unknown; company?: unknown; location?: unknown; sales_url?: unknown };
 
 const clean = (v: unknown, max = 200) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const LENDERISH = /\b(bank|bancorp|credit union|lending|lender|loan|cdfi|capital|financial|finance|funding|mortgage|community futures|savings|trust)\b/i;
@@ -26,7 +26,10 @@ export function titleFromHeadline(headline: string): string | null {
 
 export async function saveCapture(db: Db, input: Capture, who: { id: string | null; name: string | null }) {
   const url = normalizeLinkedInUrl(clean(input.url, 500));
-  if (!url) throw Object.assign(new Error("Open a LinkedIn profile (linkedin.com/in/...) first, then click the bookmark."), { status: 400 });
+  // BI_SERVER_SALESNAV_CAPTURE_v1 - a person from a Sales Navigator results page has a Sales Navigator link, not a
+  // linkedin.com/in/ one: they are matched by name (and company) and saved without a profile link.
+  const salesUrl = /linkedin\.com\/sales\/(lead|people)\//i.test(clean(input.sales_url, 600)) ? clean(input.sales_url, 600).split("?")[0]! : null;
+  if (!url && !salesUrl) throw Object.assign(new Error("Open a LinkedIn profile (linkedin.com/in/...) first, then click the bookmark."), { status: 400 });
   const name = clean(input.name, 160).replace(/,\s*[A-Z]{2,6}(,\s*[A-Z]{2,6})*$/, ""); // "Samantha McDavid, CUCO" -> "Samantha McDavid"
   if (!name) throw Object.assign(new Error("The bookmark could not read a name from that page."), { status: 400 });
   const headline = clean(input.headline, 300);
@@ -36,14 +39,16 @@ export async function saveCapture(db: Db, input: Capture, who: { id: string | nu
   const [first, ...rest] = name.split(" ");
 
   // 1. The contact: the saved profile link first, else exactly one contact with that name.
-  let contact = (await db.query(
+  let contact = url ? (await db.query(
     `SELECT id::text AS id, full_name, company_id::text AS company_id, organization_name, title, tags, outreach_segment
-       FROM bi_contacts WHERE lower(rtrim(linkedin_url, '/')) = lower(rtrim($1, '/')) ORDER BY updated_at DESC LIMIT 1`, [url])).rows[0];
+       FROM bi_contacts WHERE lower(rtrim(linkedin_url, '/')) = lower(rtrim($1, '/')) ORDER BY updated_at DESC LIMIT 1`, [url])).rows[0] : undefined;
   if (!contact) {
     const byName = (await db.query(
       `SELECT id::text AS id, full_name, company_id::text AS company_id, organization_name, title, tags, outreach_segment
          FROM bi_contacts WHERE lower(btrim(full_name)) = lower($1) LIMIT 2`, [name])).rows;
     if (byName.length === 1) contact = byName[0];
+    // Two people with the same name: the one at the same company.
+    else if (byName.length > 1 && company) contact = byName.find((c: any) => String(c.organization_name ?? "").trim().toLowerCase() === company.toLowerCase());
   }
   const wasLender = !!contact && (contact.outreach_segment === "lender" || (contact.tags ?? []).some((t: string) => /^(lender|bank|credit_union)/i.test(String(t))));
   const lender = wasLender || LENDERISH.test(company ?? "") || LENDERISH.test(headline);
@@ -80,7 +85,7 @@ export async function saveCapture(db: Db, input: Capture, who: { id: string | nu
     const oldCo = String(contact.organization_name ?? "").trim();
     if (company && (companyId !== contact.company_id) && oldCo.toLowerCase() !== company.toLowerCase()) moved = { from: oldCo || null, to: company };
     await db.query(
-      `UPDATE bi_contacts SET linkedin_url = $2, title = coalesce($3, title),
+      `UPDATE bi_contacts SET linkedin_url = coalesce($2, linkedin_url), title = coalesce($3, title),
               company_id = coalesce($4::uuid, company_id), organization_name = coalesce($5, organization_name),
               city = coalesce($6, city), state = coalesce($7, state), country = coalesce($8, country), updated_at = now()
         WHERE id = $1::uuid`,
@@ -95,7 +100,7 @@ export async function saveCapture(db: Db, input: Capture, who: { id: string | nu
   await db.query(
     `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
      VALUES (gen_random_uuid(), $1::uuid, $2, $3, 'note', 'linkedin', $4, $5::jsonb)`,
-    [contact.id, who.id, who.name ?? "LinkedIn", body, JSON.stringify({ url, headline, company, title })]);
+    [contact.id, who.id, who.name ?? "LinkedIn", body, JSON.stringify({ url, sales_url: salesUrl, headline, company, title })]);
   let registered = false;
   if (moved && companyId && lender) {
     const r = await db.query(
@@ -104,4 +109,18 @@ export async function saveCapture(db: Db, input: Capture, who: { id: string | nu
     registered = (r.rowCount ?? 0) > 0;
   }
   return { contact_id: contact.id, name, title, company, company_id: companyId, contact_added: contactAdded, company_added: companyAdded, moved, registered, summary: body };
+}
+
+/** BI_SERVER_SALESNAV_CAPTURE_v1 (Todd 2026-12-13) - the people on the Sales Navigator results page Todd has open (about
+ *  25, read by the bookmark from that page only). Each is saved as above; a person who cannot be read is skipped. */
+export async function saveCaptureList(db: Db, people: Capture[], who: { id: string | null; name: string | null }) {
+  const out = { saved: 0, added: 0, companies_added: 0, moved: 0, skipped: 0, contact_ids: [] as string[] };
+  for (const p of people.slice(0, 100)) {
+    try {
+      const r = await saveCapture(db, p, who);
+      out.saved += 1; if (r.contact_added) out.added += 1; if (r.company_added) out.companies_added += 1; if (r.moved) out.moved += 1;
+      out.contact_ids.push(r.contact_id);
+    } catch { out.skipped += 1; }
+  }
+  return out;
 }
