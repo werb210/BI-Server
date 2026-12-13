@@ -23,7 +23,7 @@ import { logger } from "../platform/logger";
 import { ipRateLimit } from "../lib/ipRateLimit";
 import { normalizeE164 } from "../util/phoneE164";
 import { requireStaffUser } from "../middleware/requireStaffUser";
-import { mirrorToContact } from "../services/crmMirrorService";
+import { ensureCompany, mirrorToContact } from "../services/crmMirrorService";
 import { repContacts, syncRegister } from "../services/pgiRegister/register";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
 import { sendOutreachSms } from "../services/smsService";
@@ -58,6 +58,14 @@ export const followUpDeps: FollowUpDeps = {
         ...(opts?.repManaged ? ["rep_managed"] : [])],
     });
     return r.contact_id;
+  },
+  // BI_SERVER_REP_FIRMS_v1 - the firm only, marked as a lender unless the rep said broker or other.
+  firm: async (name, audience) => {
+    const id = await ensureCompany(name);
+    if (id && audience !== "broker" && audience !== "other") {
+      await pool.query(`UPDATE bi_companies SET kind = coalesce(nullif(kind, 'applicant'), 'lender'), tags = ARRAY(SELECT DISTINCT unnest(coalesce(tags, '{}') || ARRAY['lender']::text[])) WHERE id = $1`, [id]);
+    }
+    return id;
   },
 };
 

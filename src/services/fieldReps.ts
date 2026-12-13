@@ -144,6 +144,8 @@ export type FollowUpDeps = {
   sendEmail: (m: { to: string; subject: string; html: string; text: string }) => Promise<unknown>;
   /** repManaged: the rep does the outreach, so the contact is kept out of Boreal's email flows. */
   mirror: (c: CleanContact, rep: Rep, opts?: { repManaged?: boolean }) => Promise<string | null>;
+  /** BI_SERVER_REP_FIRMS_v1 - a firm logged without a person: find or add the company only (no CRM contact). */
+  firm?: (name: string, audience: Audience | null | undefined) => Promise<string | null>;
   now?: () => Date;
 };
 
@@ -213,7 +215,13 @@ export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: 
   }
   const stage = opts.stage ?? (created && source !== "qr" ? "contacted" : null);
   if (stage) await setRepStage(db, id, stage, null);
-  if (firmOnly && found.rows[0]?.contact_id) return { id, created, emailed: false };
+  if (firmOnly) {
+    try {
+      const companyId = deps.firm && c.company_name ? await deps.firm(c.company_name, c.audience) : null;
+      if (companyId) await db.query(`UPDATE bi_field_contacts SET company_id = $2::uuid WHERE id = $1::uuid`, [id, companyId]);
+    } catch (err) { logger.warn({ err: String(err), field_contact_id: id }, "[field-reps] firm save failed"); }
+    return { id, created, emailed: false };
+  }
   try {
     const contactId = await deps.mirror(c, rep, { repManaged: source !== "qr" });
     if (contactId) await db.query(`UPDATE bi_field_contacts SET contact_id = $2::uuid WHERE id = $1::uuid`, [id, contactId]);

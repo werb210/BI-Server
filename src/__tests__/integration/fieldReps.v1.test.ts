@@ -8,7 +8,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const sent = vi.hoisted(() => ({ emails: [] as any[], mirrors: [] as any[] }));
 vi.hoisted(() => { process.env.BI_REP_AGREEMENT = "off"; }); // the agreement has its own tests (repAgreement.v1)
 vi.mock("../../services/biSendgridService", () => ({ sendBiMarketingEmail: vi.fn(async (m: any) => { if (String(m.to).startsWith("bounce")) throw new Error("mail down"); sent.emails.push(m); }) }));
-vi.mock("../../services/crmMirrorService", () => ({ mirrorToContact: vi.fn(async (m: any) => { sent.mirrors.push(m); return { contact_id: null, created: true }; }) }));
+vi.mock("../../services/crmMirrorService", () => ({
+  mirrorToContact: vi.fn(async (m: any) => { sent.mirrors.push(m); return { contact_id: null, created: true }; }),
+  ensureCompany: vi.fn(async (name: string) => { sent.mirrors.push({ firm: name }); return null; }), // BI_SERVER_REP_FIRMS_v1
+}));
 vi.mock("../../services/smsService", () => ({ sendOutreachSms: vi.fn(async () => ({})) }));
 
 import { fieldPublicRouter, fieldStaffRouter, cardFields, contactStatus, creditLeadToRep } from "../../routes/biFieldRepRoutes";
@@ -294,7 +297,7 @@ const haveDb = !!process.env.DATABASE_URL;
     const a = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "Itest Capital Lending", audience: "lender" });
     expect(a.status).toBe(201);
     expect(a.body.emailed).toBe(false);
-    expect(sent.mirrors[0]).toMatchObject({ full_name: "Itest Capital Lending", company_name: "Itest Capital Lending" });
+    expect(sent.mirrors).toEqual([{ firm: "Itest Capital Lending" }]); // BI_SERVER_REP_FIRMS_v1 - the firm, no CRM contact named after it
     const again = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ company_name: "itest capital lending", audience: "lender" });
     expect(again.body).toMatchObject({ id: a.body.id, created: false });
     expect((await request(app).post(`/api/v1/bi/field-reps/${rep.id}/contacts`).send({ notes: "nothing" })).status).toBe(400);

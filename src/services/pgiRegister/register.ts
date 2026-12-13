@@ -23,11 +23,11 @@ export async function syncRegister(db: Db): Promise<number> {
          -- BI_SERVER_REP_REGISTER_v1 - a bank or lender a field rep met in person; brokers stay off.
          -- BI_SERVER_REP_STAGES_v1 - on the register as soon as the rep enters it (Todd 2026-12-13); "other" (law firms) stays off.
          -- The reason names no rep: PGI's page never shows who the rep is (rep_name is staff only).
-         SELECT c.company_id, f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
+         SELECT coalesce(c.company_id, f.company_id), f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
            FROM bi_field_contacts f
            JOIN bi_field_reps r ON r.id = f.rep_id
-           JOIN bi_contacts c ON c.id = f.contact_id
-          WHERE c.company_id IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') NOT IN ('broker', 'other')
+           LEFT JOIN bi_contacts c ON c.id = f.contact_id -- BI_SERVER_REP_FIRMS_v1 - or a firm logged without a person
+          WHERE coalesce(c.company_id, f.company_id) IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') NOT IN ('broker', 'other')
             AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
          UNION ALL
          -- BI_SERVER_MARKETING_EVENTS_v1 - a lender or bank person met at one of our events; brokers stay off.
@@ -129,8 +129,8 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
     [ids],
   );
   const repStages = await db.query(
-    `SELECT c.company_id::text, f.rep_stage FROM bi_field_contacts f JOIN bi_contacts c ON c.id = f.contact_id
-      WHERE c.company_id = ANY($1::uuid[]) AND f.rep_stage IS NOT NULL`, [ids]);
+    `SELECT coalesce(c.company_id, f.company_id)::text AS company_id, f.rep_stage FROM bi_field_contacts f LEFT JOIN bi_contacts c ON c.id = f.contact_id
+      WHERE coalesce(c.company_id, f.company_id) = ANY($1::uuid[]) AND f.rep_stage IS NOT NULL`, [ids]);
   const furthest = new Map<string, string>();
   for (const x of repStages.rows) {
     const cur = furthest.get(x.company_id);
@@ -266,10 +266,10 @@ export async function repContacts(db: Db, repId?: string | null): Promise<RepCon
        FROM bi_field_contacts f
        JOIN bi_field_reps fr ON fr.id = f.rep_id
        LEFT JOIN bi_contacts c ON c.id = f.contact_id
-       LEFT JOIN bi_companies co ON co.id = c.company_id
+       LEFT JOIN bi_companies co ON co.id = coalesce(c.company_id, f.company_id) -- BI_SERVER_REP_FIRMS_v1
        LEFT JOIN bi_engagement e ON e.contact_id = f.contact_id
        LEFT JOIN bi_partner_intakes i ON i.contact_id = f.contact_id
-       LEFT JOIN bi_pgi_register pr ON pr.company_id = c.company_id AND pr.withdrawn_at IS NULL
+       LEFT JOIN bi_pgi_register pr ON pr.company_id = coalesce(c.company_id, f.company_id) AND pr.withdrawn_at IS NULL
       WHERE ($1::uuid IS NULL OR f.rep_id = $1::uuid)
       ORDER BY f.created_at DESC LIMIT 2000`,
     [repId ?? null],
