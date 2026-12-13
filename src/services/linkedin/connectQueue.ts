@@ -92,9 +92,11 @@ export async function dailyQueue(db: Db, opts: { userKey: string | null; noEmail
     `SELECT count(*)::int AS n FROM bi_contacts WHERE linkedin_status = 'invited' AND linkedin_status_at >= date_trunc('day', now()) AND ($1::text IS NULL OR linkedin_status_by = $1)`,
     [opts.userKey])).rows[0]?.n ?? 0);
   const take = Math.max(0, Math.min(daily - today, WEEKLY_INVITE_LIMIT - week));
+  // BI_SERVER_LI_SEQUENCE_BUILDER_v1 - people only: a "contact" named after its firm is left out.
   const where = `c.linkedin_status IS NULL AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL
+                 AND lower(btrim(${NAME_SQL})) NOT IN (lower(btrim(coalesce(co.operating_name, ''))), lower(btrim(coalesce(co.legal_name, ''))), lower(btrim(coalesce(c.organization_name, ''))))
                  AND ($1::boolean = false OR coalesce(btrim(c.email), '') = '')`;
-  const remaining = Number((await db.query(`SELECT count(*)::int AS n FROM bi_contacts c WHERE ${where}`, [opts.noEmail === true])).rows[0]?.n ?? 0);
+  const remaining = Number((await db.query(`SELECT count(*)::int AS n FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id WHERE ${where}`, [opts.noEmail === true])).rows[0]?.n ?? 0);
   const base = { invitedToday: today, invitedThisWeek: week, weeklyLimit: WEEKLY_INVITE_LIMIT, daily, remaining, noEmail: opts.noEmail === true };
   if (take === 0) return { ...base, items: [] };
   const { rows } = await db.query(

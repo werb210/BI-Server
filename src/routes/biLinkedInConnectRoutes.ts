@@ -58,22 +58,22 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences", wrapSeq(async (req, 
   if (!name) return res.status(400).json({ ok: false, error: "name_required", message: "Give the sequence a name." });
   const st = cleanSteps(req.body?.steps);
   if (!st.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: st.message });
-  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, created_by) VALUES ($1, $2, $3::jsonb, $4) RETURNING id::text`,
-    [name, perDay(req.body?.daily_limit), JSON.stringify(st.steps), userKey(req)]);
+  const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, created_by) VALUES ($1, $2, $3::jsonb, $4, $5) RETURNING id::text`,
+    [name, perDay(req.body?.daily_limit), JSON.stringify(st.steps), st.invite_step, userKey(req)]);
   res.status(201).json({ ok: true, data: { id: r.rows[0].id } });
 }));
 biLinkedInConnectRouter.patch("/linkedin-connect/sequences/:id", wrapSeq(async (req, res) => {
   const id = String(req.params.id);
   if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
   const b = req.body ?? {};
-  let steps: string | null = null;
-  if (b.steps !== undefined) { const st = cleanSteps(b.steps); if (!st.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: st.message }); steps = JSON.stringify(st.steps); }
+  let steps: string | null = null, inviteStep: number | null = null;
+  if (b.steps !== undefined) { const st = cleanSteps(b.steps); if (!st.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: st.message }); steps = JSON.stringify(st.steps); inviteStep = st.invite_step; }
   const status = b.status === undefined ? null : ["active", "paused", "archived"].includes(String(b.status)) ? String(b.status) : "";
   if (status === "") return res.status(400).json({ ok: false, error: "bad_status" });
   const r = await pool.query(
     `UPDATE bi_li_sequences SET name = coalesce($2, name), daily_limit = coalesce($3, daily_limit), steps = coalesce($4::jsonb, steps),
-            status = coalesce($5, status), updated_at = now() WHERE id = $1::uuid RETURNING id`,
-    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), steps, status]);
+            status = coalesce($5, status), invite_step = coalesce($6, invite_step), updated_at = now() WHERE id = $1::uuid RETURNING id`,
+    [id, b.name ? String(b.name).trim().slice(0, 120) : null, b.daily_limit === undefined ? null : perDay(b.daily_limit), steps, status, inviteStep]);
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
 }));
