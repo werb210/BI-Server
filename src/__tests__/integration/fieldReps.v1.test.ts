@@ -304,6 +304,12 @@ const haveDb = !!process.env.DATABASE_URL;
     const link = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/sign-in-link`).send({});
     expect(link.body).toMatchObject({ ok: true, sent: ["email", "text"] });
     expect(link.body.url).toMatch(/\/rep$/);
+    // BI_SERVER_REP_VIEW_AS_v1 - staff open the rep's page as the rep.
+    const view = await request(app).post(`/api/v1/bi/field-reps/${rep.id}/view-link`).send({});
+    expect(view.body.url).toContain(`/rep/${rep.code}#t=`);
+    const t = decodeURIComponent(view.body.url.split("#t=")[1]);
+    expect(readRepToken(t)).toBe(rep.id);
+    expect((await request(app).get("/api/v1/field/me").set({ Authorization: `Bearer ${t}` })).status).toBe(200);
   });
 
   it("staff see each rep's counts and contacts, and a switched-off rep can no longer sign in", async () => {

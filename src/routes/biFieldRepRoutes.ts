@@ -427,6 +427,16 @@ fieldStaffRouter.post("/field-reps/:id/contacts", async (req: Request, res: Resp
   res.status(out.created ? 201 : 200).json({ ok: true, ...out });
 });
 
+// BI_SERVER_REP_VIEW_AS_v1 (Todd 2026-12-13) - "I need a way to log into the rep pages to see what they see": a link that
+// opens the rep's own page, signed in as them, for two hours. Staff only; nothing is sent to the rep.
+export const VIEW_AS_SECONDS = 2 * 60 * 60;
+fieldStaffRouter.post("/field-reps/:id/view-link", async (req: Request, res: Response) => {
+  const rep = (await db().query(`SELECT ${REP_COLS} FROM bi_field_reps WHERE id::text = $1`, [String(req.params.id)])).rows[0] as Rep | undefined;
+  if (!rep) return res.status(404).json({ ok: false, error: "not_found" });
+  logger.info({ rep_id: rep.id, by: (req as any).user?.id ?? (req as any).user?.userId ?? null }, "[field-reps] staff opened a rep's page");
+  res.json({ ok: true, url: `${repPageUrl(rep.code)}#t=${encodeURIComponent(signRepToken(rep.id, VIEW_AS_SECONDS))}` });
+});
+
 // BI_SERVER_REP_CODE_LOGIN_v1 - text and email the rep where their page is and how to sign in.
 fieldStaffRouter.post("/field-reps/:id/sign-in-link", async (req: Request, res: Response) => {
   const rep = (await db().query(`SELECT ${REP_COLS} FROM bi_field_reps WHERE id::text = $1 AND active`, [String(req.params.id)])).rows[0] as Rep | undefined;
