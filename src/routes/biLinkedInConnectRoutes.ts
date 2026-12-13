@@ -13,7 +13,7 @@ import { logger } from "../platform/logger";
 import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
-import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, pendingAccepts, perDay, searchKey, sequenceForSearch, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
+import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, searchKey, sequenceForSearch, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,7 +65,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences", wrapSeq(async (req, 
   if (!fl.ok) return res.status(400).json({ ok: false, error: "bad_steps", message: fl.message, node: (fl as any).node ?? null });
   const sr = searchOf(req.body?.search_url);
   if (!sr.ok) return res.status(400).json({ ok: false, error: "bad_search", message: "That isn't a Sales Navigator search link (linkedin.com/sales/search/...)." });
-  const team = [{ id: userKey(req), name: myName(req) }].filter((t) => t.id);
+  const team = [{ id: userKey(req), name: (await myProfile(pool as any, me(req))).name }].filter((t) => t.id);
   const r = await pool.query(`INSERT INTO bi_li_sequences (name, daily_limit, steps, invite_step, graph, search_url, team, created_by)
                               VALUES ($1, $2, '[]'::jsonb, 0, $3::jsonb, $4, $5::jsonb, $6) RETURNING id::text`,
     [name, perDay(req.body?.daily_limit), JSON.stringify(fl.graph), sr.url, JSON.stringify(team), userKey(req)]);
@@ -89,6 +89,13 @@ biLinkedInConnectRouter.patch("/linkedin-connect/sequences/:id", wrapSeq(async (
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
 }));
+// BI_SERVER_LI_MY_LIMITS_v1 - my own name and daily limits.
+biLinkedInConnectRouter.get("/linkedin-connect/me", wrapSeq(async (req, res) => { res.json({ ok: true, data: await myProfile(pool as any, me(req)) }); }));
+biLinkedInConnectRouter.put("/linkedin-connect/me", wrapSeq(async (req, res) => {
+  const r = await saveMyProfile(pool as any, me(req), req.body ?? {});
+  if (!r) return res.status(400).json({ ok: false, error: "no_user" });
+  res.json({ ok: true, data: r });
+}));
 // Team: Todd and Andrew both join a sequence; each person in it is then worked by one of them only.
 biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/team", wrapSeq(async (req, res) => {
   const id = String(req.params.id), uid = userKey(req);
@@ -98,7 +105,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/team", wrapSeq(asy
     `UPDATE bi_li_sequences SET team = CASE WHEN $3 THEN
               (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) || jsonb_build_array(jsonb_build_object('id', $2::text, 'name', $4::text))
             ELSE (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) END,
-            updated_at = now() WHERE id = $1::uuid RETURNING team`, [id, uid, join, myName(req)]);
+            updated_at = now() WHERE id = $1::uuid RETURNING team`, [id, uid, join, (await myProfile(pool as any, me(req))).name]);
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   // Leaving hands back the people not yet invited, so the rest of the team picks them up.
   if (!join) await pool.query(`UPDATE bi_li_enrollments SET assigned_to = NULL, assigned_name = NULL WHERE sequence_id = $1::uuid AND assigned_to = $2 AND step = 0`, [id, uid]);
