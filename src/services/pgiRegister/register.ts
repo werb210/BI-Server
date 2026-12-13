@@ -23,7 +23,7 @@ export async function syncRegister(db: Db): Promise<number> {
          -- BI_SERVER_REP_REGISTER_v1 - a bank or lender a field rep met in person; brokers stay off.
          -- BI_SERVER_REP_STAGES_v1 - on the register as soon as the rep enters it (Todd 2026-12-13); "other" (law firms) stays off.
          -- The reason names no rep: PGI's page never shows who the rep is (rep_name is staff only).
-         SELECT coalesce(c.company_id, f.company_id), f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
+         SELECT coalesce(c.company_id, f.company_id) AS company_id, f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
            FROM bi_field_contacts f
            JOIN bi_field_reps r ON r.id = f.rep_id
            LEFT JOIN bi_contacts c ON c.id = f.contact_id -- BI_SERVER_REP_FIRMS_v1 - or a firm logged without a person
