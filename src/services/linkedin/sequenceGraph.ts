@@ -157,7 +157,7 @@ export function defaultGraph(): Graph {
       w2: { kind: "wait", value: 2, unit: "hours", next: "m2" },
       m2: { kind: "message", text: "Thanks for connecting, {first_name}. Personal guarantee insurance helps hesitant business owners say yes to the guarantee, so {company} can close more loans. Happy to send the one-page summary if it's useful.\n\n{my_name}", next: "rep" },
       rep: { kind: "if_replied", timeout_days: 5, yes: "end", no: "m4" },
-      m4: { kind: "message", text: "{first_name}, following up in case this is useful: it's optional for the borrower and never a condition of credit. Would a 15-minute call next week work?\n\n{my_name}", next: "end" },
+      m4: { kind: "message", text: "{first_name}, following up in case this is useful: happy to send the one-page summary and walk you through how lenders are using it. Would a 15-minute call next week work?\n\n{my_name}", next: "end" },
       inmail: { kind: "inmail", subject: "Personal guarantee insurance for {company}'s borrowers", text: "Hi {first_name}, I sent a connection request a few days ago. We work with US lenders on personal guarantee insurance, which helps owners who hesitate at the guarantee say yes. Worth a short call?\n\n{my_name}", next: "hasEmail" },
       hasEmail: { kind: "if_has_email", yes: "email", no: "task" },
       email: { kind: "email", subject: "Personal guarantee insurance for {company}", text: "Hi {first_name},\n\nI tried to reach you on LinkedIn. We work with US lenders on personal guarantee insurance, which helps business owners who hesitate at the guarantee say yes. Would a short call be useful?\n\n{my_name}", next: "end" },
