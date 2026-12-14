@@ -58,7 +58,7 @@ describe("PGI consent gate", () => {
     expect(h.sent[0].transactional).toBe(true);
     const token = h.rows.get("a1").data.consent_request.token;
     expect(h.sent[0].text).toContain(`/consent/${token}`);
-    expect(h.sent[0].text).toContain("never a condition of your loan");
+    expect(h.sent[0].text).not.toContain("condition of your loan"); // BI_SERVER_FOLLOW_OCC_v1
   });
 
   it("the consent page shows the disclosure; accepting records it and sends the held file", async () => {
