@@ -18,7 +18,7 @@ function brokerFor(country: string | null | undefined): string {
 
 export function feeDisclosureText(country?: string | null): string {
   const b = brokerFor(country);
-  return `Boreal Risk Management may receive a fee from ${b} if you buy coverage. We are not an insurance broker, agent, underwriter or representative of PGI. ${b} alone decides underwriting, pricing, eligibility and policy terms. You do not have to buy coverage to use our services, and it is never a condition of your loan.`;
+  return `Boreal Risk Management may receive a fee from ${b} if you buy coverage. We are not an insurance broker, agent, underwriter or representative of PGI. ${b} alone decides underwriting, pricing, eligibility and policy terms. You do not have to buy coverage to use our services.`;
 }
 
 export function consentText(country?: string | null): string {
@@ -85,8 +85,8 @@ export async function requestPgiConsent(applicationId: string, resume: ConsentRe
       to: row.email,
       transactional: true,
       subject: "Please confirm before we send your Personal Guarantee Insurance application",
-      text: `Hi ${first},\n\nYour lender started a Personal Guarantee Insurance application for ${business}. Before anything is shared with ${brokerFor(row.country)}, we need you to read how Boreal Risk Management is paid and confirm you agree to the sharing.\n\nConfirm here: ${link}\n\nPersonal Guarantee Insurance is optional and is never a condition of your loan. If you don't want to go ahead, ignore this email and nothing will be sent.\n\nBoreal Risk Management`,
-      html: `<p>Hi ${escapeHtml(first)},</p><p>Your lender started a Personal Guarantee Insurance application for ${escapeHtml(business)}. Before anything is shared with ${brokerFor(row.country)}, we need you to read how Boreal Risk Management is paid and confirm you agree to the sharing.</p><p><a href="${link}">Review and confirm</a></p><p>Personal Guarantee Insurance is optional and is never a condition of your loan. If you don't want to go ahead, ignore this email and nothing will be sent.</p><p>Boreal Risk Management</p>`,
+      text: `Hi ${first},\n\nYour lender started a Personal Guarantee Insurance application for ${business}. Before anything is shared with ${brokerFor(row.country)}, we need you to read how Boreal Risk Management is paid and confirm you agree to the sharing.\n\nConfirm here: ${link}\n\nIf you don't want to go ahead, ignore this email and nothing will be sent.\n\nBoreal Risk Management`,
+      html: `<p>Hi ${escapeHtml(first)},</p><p>Your lender started a Personal Guarantee Insurance application for ${escapeHtml(business)}. Before anything is shared with ${brokerFor(row.country)}, we need you to read how Boreal Risk Management is paid and confirm you agree to the sharing.</p><p><a href="${link}">Review and confirm</a></p><p>If you don't want to go ahead, ignore this email and nothing will be sent.</p><p>Boreal Risk Management</p>`,
       customArgs: { kind: "pgi_consent", application_id: applicationId },
     });
     return { requested: true, emailed: true };
