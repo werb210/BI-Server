@@ -26,17 +26,17 @@ describe("weekly registration email to PGI America", () => {
     expect(fridayKey(new Date("2026-12-17T16:00:00Z")).due).toBe(false); // Thursday
   });
   it("sends once on Friday to PGI and the copy address, with the statement, the new firms and the CSV, and records it", async () => {
-    const db = fakeDb({ settings: { enabled: true, to_address: "notices@pgi.test", cc_address: "todd@boreal.test" } });
+    const db = fakeDb({ settings: { enabled: true, to_address: "notices@pgi.test", cc_address: "todd@boreal.test, andrew@boreal.test" } });
     const mail = vi.fn(async (_m: any) => undefined);
     expect(await runWeeklyTick(db as any, mail, fri10)).toBe(true);
-    expect(mail.mock.calls.map((c) => c[0].to)).toEqual(["notices@pgi.test", "todd@boreal.test"]);
+    expect(mail.mock.calls.map((c) => c[0].to)).toEqual(["notices@pgi.test", "todd@boreal.test", "andrew@boreal.test"]);
     const m = mail.mock.calls[0]![0];
     expect(m.text).toContain(REGISTRATION_TEXT);
     expect(m.text).toContain("Prairie Bank - Fargo, ND, US - prairie.test - Sam Lee, SVP - registered");
     expect(m.text).not.toContain("Old Bank -");
     expect(m.text).toContain("all 2 firms");
     expect(Buffer.from(m.attachments[0].content, "base64").toString()).toContain("Old Bank");
-    expect(db.inserts[0]).toEqual(["notices@pgi.test", "todd@boreal.test", 2, 1, false, "2026-12-18"]);
+    expect(db.inserts[0]).toEqual(["notices@pgi.test", "todd@boreal.test, andrew@boreal.test", 2, 1, false, "2026-12-18"]);
   });
   it("does nothing when switched off, without an address, or already sent this Friday", async () => {
     const mail = vi.fn(async () => undefined);
