@@ -63,8 +63,10 @@ export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: s
     + (fresh.length ? `<p>Firms registered in the last 7 days (${fresh.length}):</p><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : "<p>No new firms were registered in the last 7 days.</p>")
     + `<p>The attached file lists all ${rows.length} firms registered to date, with the date and reason for each.</p><p>Boreal Risk Management</p><p style="font-size:12px;color:#6b7280">This offer is void where prohibited.</p>`;
   const attachments = [{ content: Buffer.from("﻿" + registerCsv(rows), "utf8").toString("base64"), filename: `boreal-registrations-${asOf.replace(/[ ,]+/g, "-")}.csv`, type: "text/csv", disposition: "attachment" as const }];
-  for (const addr of [opts.to, opts.cc].filter((x): x is string => !!x)) {
-    await mail({ to: addr, subject, html, text, transactional: true, replyTo: opts.cc ?? undefined, attachments });
+  // BI_SERVER_REGISTER_WEEKLY_v2 - the copy line may list several people (Todd and Andrew), comma-separated.
+  const copies = String(opts.cc ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  for (const addr of [opts.to, ...copies]) {
+    await mail({ to: addr, subject, html, text, transactional: true, replyTo: copies[0], attachments });
   }
   await db.query(`INSERT INTO bi_pgi_register_sends (to_address, cc_address, firms, new_firms, is_test, week_key) VALUES ($1, $2, $3, $4, $5, $6)`,
     [opts.to, opts.cc, rows.length, fresh.length, opts.test, opts.weekKey]);

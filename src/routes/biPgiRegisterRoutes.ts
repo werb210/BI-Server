@@ -57,7 +57,9 @@ pgiRegisterStaffRouter.get("/pgi-register/weekly", wrap(async (_req, res) => {
 }));
 pgiRegisterStaffRouter.put("/pgi-register/weekly", wrap(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can change this." });
-  const to = emailOk(req.body?.to_address), cc = emailOk(req.body?.cc_address);
+  const to = emailOk(req.body?.to_address);
+  const ccList = String(req.body?.cc_address ?? "").split(/[,;\s]+/).map(emailOk).filter((x): x is string => !!x); // BI_SERVER_REGISTER_WEEKLY_v2
+  const cc = ccList.length ? ccList.join(", ").slice(0, 500) : null;
   if (req.body?.enabled && !to) return res.status(400).json({ ok: false, error: "to_required", message: "Enter PGI America's notice email address first." });
   await saveWeeklySettings(db(), { enabled: !!req.body?.enabled, to_address: to, cc_address: cc }, String((req as any).user?.name ?? "").slice(0, 120) || null);
   res.json({ ok: true, settings: await weeklySettings(db()) });
