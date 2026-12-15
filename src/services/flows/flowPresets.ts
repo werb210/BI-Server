@@ -12,6 +12,9 @@ const TEAM_BOOKING = "https://www.boreal.financial/book-pgi";
 const p = (...lines: string[]) => lines.map((l) => (l.startsWith("<") ? l : `<p>${l}</p>`)).join("\n");
 const a = (label: string, href = "{{link}}") => `<a href="${href}">${label}</a>`;
 const hi = "Hi {{first_name}},";
+// BI_SERVER_CANADA_CODE_v1 (Todd + Craig 2026-12-15) - Canadian lenders and brokers sign up with PGicover using the code
+// word "Boreal", so each one is credited to Boreal; the Canadian links go to PGicover's own site.
+const CODE_LINE = "When you or your clients sign up with PGicover, enter the code <strong>Boreal</strong> so PGicover knows you came through us.";
 const sign = "Andrew";
 
 // BI_SERVER_PGI_COMPLIANCE_v1 (2026-11-19) - rewritten after PGI Canada Ltd.'s written notice. Introductions only:
@@ -33,25 +36,26 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
   const cta = m.live ? "Learn more" : "See how it works";
   return {
     e1: { subject: "An option your borrowers may not know about", body: p(hi,
-      "Business owners who sign a personal guarantee on a loan from {{company}} often do not know the guarantee can be insured.",
-      WHAT, avail,
-      "All we would ask of {{company}} is to let borrowers know the option exists. It is the borrower's choice and is never part of a credit decision.",
-      a(cta), sign, small(m.disclose)) },
+      "Business owners can borrow with greater confidence when their personal exposure has a ceiling.",
+      "{{company}} can introduce Personal Guarantee Insurance from PGicover as an additional option for borrowers who provide personal guarantees.",
+      avail,
+      "The lender's credit decision and security arrangements do not change.",
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n2: { subject: "Personal guarantees can be insured", body: p(hi,
       `One line: business owners can insure the personal guarantee they sign. ${m.live ? `${m.broker} arranges it.` : `In the US, ${m.broker} opens quotes on January 1, 2027, and we help lenders get set up before then.`}`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n3: { subject: "Letting borrowers know", body: p(hi,
       "If a borrower asks whether a personal guarantee can be insured, the answer is yes. The lender's only part is to make borrowers aware the option exists; it is separate from your credit decision.",
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n4: { subject: "Last note from me", body: p(hi,
       "I will stop here. If it is ever useful to point a borrower to Personal Guarantee Insurance, the link is below.",
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     o1: { subject: "Where the details come from", body: p(hi,
       `Thanks for opening my note. The offer, the program details and the conditions all come from ${m.broker}${m.live ? ", the licensed broker, not from us. We make introductions only." : " We are its US and Canada Business Development Partner, and we help you get set up."}`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     o2: { subject: "What it is, in one paragraph", body: p(hi,
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     c1: { subject: "Happy to talk", body: p(hi,
       "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, small(m.disclose)) },
@@ -66,22 +70,22 @@ function brokerEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       "Many of your clients are asked to sign a personal guarantee, and most do not know it can be insured.",
       WHAT, avail,
       "You can let clients know the option exists. You never sell, quote or negotiate insurance: the details come from PGI.",
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n2: { subject: "Personal guarantees can be insured", body: p(hi,
       `Short version: your clients can insure the personal guarantee on a business loan. ${m.live ? `${m.broker} arranges it.` : `In the US, ${m.broker} opens quotes on January 1, 2027, and we help lenders get set up before then.`}`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n3: { subject: "Something most owners have not heard of", body: p(hi,
       "Most business owners do not know a personal guarantee can be insured. You can be the one who tells them the option exists, and point them to PGI for the details.",
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     n4: { subject: "Last note from me", body: p(hi,
       "I will leave it here. If a client ever asks whether a personal guarantee can be insured, the link is below.",
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     o1: { subject: "Where the details come from", body: p(hi,
       `Thanks for opening my note. The offer, the program details and the conditions all come from ${m.broker}${m.live ? ", the licensed broker" : ""}, not from us or from you.`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     o2: { subject: "What it is, in one paragraph", body: p(hi,
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
-      a(cta), sign, small(m.disclose)) },
+      CODE_LINE, a(cta), sign, small(m.disclose)) },
     c1: { subject: "Happy to talk", body: p(hi,
       "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, small(m.disclose)) },
@@ -159,7 +163,7 @@ export function usBrokerEmails(): Record<FlowKey, FlowEmail> {
 }
 
 // BI_SERVER_OWN_APPLICATION_v1 (2026-11-20) - Todd: links go to our own site and application, never to PGI's site.
-const PGI_LINK = "https://www.boreal.insure";
+const PGI_LINK = "https://www.pgicover.com"; // BI_SERVER_CANADA_CODE_v1 - Canada goes to PGicover's site with the code
 // BI_SERVER_US_LENDER_LINK_HOW_v1 (Todd 2026-11-30) - US bank and lender emails land on "How it works": /us-lenders#how.
 export const FLOW_PRESETS: FlowPreset[] = [
   { key: "lender_us", name: "Lenders - United States", audience: "lender", market: "US", link_url: "https://www.boreal.insure/us-lenders#how", booking_url: TEAM_BOOKING, emails: usLenderEmails() },
