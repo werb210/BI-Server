@@ -1,0 +1,51 @@
+// BI_SERVER_REGISTER_WEEKLY_v1
+import { describe, it, expect, vi } from "vitest";
+import { fridayKey, runWeeklyTick, registerCsv, REGISTRATION_TEXT } from "../weekly";
+
+const ROWS = vi.hoisted(() => [
+  { company: "Prairie Bank", city: "Fargo", region: "ND", country: "US", website: "prairie.test", registered_at: new Date(Date.UTC(2026, 11, 16, 15)).toISOString(), registered_reason: "clicked a link", stage: "Clicked", people: [{ name: "Sam Lee", title: "SVP", email: "sam@prairie.test" }] },
+  { company: "Old Bank", city: null, region: null, country: "US", website: null, registered_at: new Date(Date.UTC(2026, 10, 1)).toISOString(), registered_reason: "replied", stage: "Replied", people: [] },
+]);
+vi.mock("../register", async (orig) => ({ ...(await orig<any>()), registerReport: vi.fn(async () => ROWS) }));
+
+function fakeDb(o: { settings?: any; sentThisWeek?: boolean }) {
+  const inserts: any[] = [];
+  return { inserts, query: vi.fn(async (sql: string, params?: unknown[]) => {
+    if (sql.includes("FROM bi_pgi_register_weekly")) return { rows: o.settings ? [o.settings] : [] };
+    if (sql.includes("INSERT INTO bi_pgi_register_sends")) { inserts.push(params); return { rows: [] }; }
+    if (sql.includes("FROM bi_pgi_register_sends")) return { rows: o.sentThisWeek ? [{ x: 1 }] : [] };
+    return { rows: [] };
+  }) };
+}
+
+describe("weekly registration email to PGI America", () => {
+  const fri10 = new Date("2026-12-18T16:00:00Z"); // Friday 10:00 in Alberta
+  it("is due on Friday from 9 am Alberta time only", () => {
+    expect(fridayKey(fri10)).toEqual({ key: "2026-12-18", due: true });
+    expect(fridayKey(new Date("2026-12-18T14:00:00Z")).due).toBe(false); // 8 am
+    expect(fridayKey(new Date("2026-12-17T16:00:00Z")).due).toBe(false); // Thursday
+  });
+  it("sends once on Friday to PGI and the copy address, with the statement, the new firms and the CSV, and records it", async () => {
+    const db = fakeDb({ settings: { enabled: true, to_address: "notices@pgi.test", cc_address: "todd@boreal.test" } });
+    const mail = vi.fn(async (_m: any) => undefined);
+    expect(await runWeeklyTick(db as any, mail, fri10)).toBe(true);
+    expect(mail.mock.calls.map((c) => c[0].to)).toEqual(["notices@pgi.test", "todd@boreal.test"]);
+    const m = mail.mock.calls[0]![0];
+    expect(m.text).toContain(REGISTRATION_TEXT);
+    expect(m.text).toContain("Prairie Bank - Fargo, ND, US - prairie.test - Sam Lee, SVP - registered");
+    expect(m.text).not.toContain("Old Bank -");
+    expect(m.text).toContain("all 2 firms");
+    expect(Buffer.from(m.attachments[0].content, "base64").toString()).toContain("Old Bank");
+    expect(db.inserts[0]).toEqual(["notices@pgi.test", "todd@boreal.test", 2, 1, false, "2026-12-18"]);
+  });
+  it("does nothing when switched off, without an address, or already sent this Friday", async () => {
+    const mail = vi.fn(async () => undefined);
+    expect(await runWeeklyTick(fakeDb({ settings: { enabled: false, to_address: "a@b.test", cc_address: null } }) as any, mail, fri10)).toBe(false);
+    expect(await runWeeklyTick(fakeDb({ settings: { enabled: true, to_address: null, cc_address: null } }) as any, mail, fri10)).toBe(false);
+    expect(await runWeeklyTick(fakeDb({ settings: { enabled: true, to_address: "a@b.test", cc_address: null }, sentThisWeek: true }) as any, mail, fri10)).toBe(false);
+    expect(mail).not.toHaveBeenCalled();
+  });
+  it("starts the CSV with the registration statement", () => {
+    expect(registerCsv(ROWS).split("\r\n")[0]).toContain("section 5.1");
+  });
+});

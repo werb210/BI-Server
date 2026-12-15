@@ -32,7 +32,7 @@ import biOutreachCrmRoutes from "./routes/biOutreachCrmRoutes";
 import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_IMPORT_v1
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
-import { pgiRegisterPublicRouter, pgiRegisterStaffRouter } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
+import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
 import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
 import biLinkedInEventRegistrations from "./routes/biLinkedInEventRegistrations"; // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1
 import { biLinkedInConnectRouter, biLinkedInServiceRouter } from "./routes/biLinkedInConnectRoutes"; // BI_SERVER_LINKEDIN_CONNECT_v1
@@ -710,6 +710,7 @@ async function bootstrapInner() {
       ["carrierHealth",    startCarrierHealthJob],
       ["companyFromEmail", startCompanyFromEmailJob], // BI_SERVER_COMPANY_FROM_EMAIL_v1
       ["fieldFollowUp",    startFieldFollowUpJob], // BI_SERVER_FIELD_REPS_v1 - the 72-hour follow-up text
+      ["registerWeekly",   startRegisterWeeklyJob], // BI_SERVER_REGISTER_WEEKLY_v1 - Friday registration email to PGI America
     ] as const) {
       try { fn(); } catch (e) {
         logger.error({ job: name, err: e instanceof Error ? e.message : String(e) }, "BI job start failed (non-blocking)");
