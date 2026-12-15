@@ -16,7 +16,7 @@ const sign = "Andrew";
 
 // BI_SERVER_PGI_COMPLIANCE_v1 (2026-11-19) - rewritten after PGI Canada Ltd.'s written notice. Introductions only:
 // name the licensed broker (PGI Canada Ltd.; PGI America Ltd. for the US - BI_SERVER_US_PARTNER_v1 (2026-11-24): Boreal Risk
-// Management is PGI America's marketing and technology partner for US lenders and banks; quotes Jan 1 2027, policies Mar 1 2027), the one authorized
+// Management is PGicover's US and Canada Business Development Partner; quotes Jan 1 2027, policies Mar 1 2027), the one authorized
 // Canadian rate line, nothing else about the program. Lenders are only asked to make borrowers aware; the policy is
 // never tied to the credit decision. No eligibility rules, limits, shares, insurer brand, claims process, "pays the
 // lender", asset protection, lender benefits, negotiating leverage or referral fees. Brand: Boreal Risk Management.
@@ -29,7 +29,7 @@ const small = (t: string) => `<p style="font-size:12px;color:#64748b">${t}</p>`;
 const WHAT = "Personal Guarantee Insurance covers a personal guarantee given to a recognised lender on a business loan, and can cap the owner's personal loss if the business becomes insolvent.";
 
 function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
-  const avail = m.live ? `It is arranged and administered by ${m.broker}, a licensed insurance broker. ${m.rateLine}` : `In the United States the program is run by ${m.broker} Quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management is its marketing and technology partner and helps lenders and banks get set up.`;
+  const avail = m.live ? `It is arranged and administered by ${m.broker}, a licensed insurance broker. ${m.rateLine}` : `In the United States the program is run by ${m.broker} Quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management is its US and Canada Business Development Partner and helps lenders and banks get set up.`;
   const cta = m.live ? "Learn more" : "See how it works";
   return {
     e1: { subject: "An option your borrowers may not know about", body: p(hi,
@@ -47,7 +47,7 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       "I will stop here. If it is ever useful to point a borrower to Personal Guarantee Insurance, the link is below.",
       a(cta), sign, small(m.disclose)) },
     o1: { subject: "Where the details come from", body: p(hi,
-      `Thanks for opening my note. The offer, the program details and the conditions all come from ${m.broker}${m.live ? ", the licensed broker, not from us. We make introductions only." : " We are its marketing and technology partner for U.S. lenders and banks, and we help you get set up."}`,
+      `Thanks for opening my note. The offer, the program details and the conditions all come from ${m.broker}${m.live ? ", the licensed broker, not from us. We make introductions only." : " We are its US and Canada Business Development Partner, and we help you get set up."}`,
       a(cta), sign, small(m.disclose)) },
     o2: { subject: "What it is, in one paragraph", body: p(hi,
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
@@ -59,7 +59,7 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
 }
 
 function brokerEmails(m: Mkt): Record<FlowKey, FlowEmail> {
-  const avail = m.live ? `It is arranged and administered by ${m.broker}, a licensed insurance broker. ${m.rateLine}` : `In the United States the program is run by ${m.broker} Quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management is its marketing and technology partner and helps lenders and banks get set up.`;
+  const avail = m.live ? `It is arranged and administered by ${m.broker}, a licensed insurance broker. ${m.rateLine}` : `In the United States the program is run by ${m.broker} Quotes open January 1, 2027 and policies can start from March 1, 2027. Boreal Risk Management is its US and Canada Business Development Partner and helps lenders and banks get set up.`;
   const cta = m.live ? "Learn more" : "See how it works";
   return {
     e1: { subject: "For clients asked to sign a personal guarantee", body: p(hi,
