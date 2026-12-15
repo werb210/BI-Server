@@ -13,6 +13,7 @@ import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { ipRateLimit } from "../lib/ipRateLimit";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
+import { runWeeklyTick, saveWeeklySettings, sendWeekly, weeklySettings } from "../services/pgiRegister/weekly"; // BI_SERVER_REGISTER_WEEKLY_v1
 import {
   cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, repContacts, syncRegister,
   type Db,
@@ -47,6 +48,33 @@ pgiRegisterStaffRouter.post("/pgi-register/links", wrap(async (req, res) => {
   const r = await db().query(`INSERT INTO bi_pgi_report_links (token_hash, label, created_by) VALUES ($1, $2, $3) RETURNING id::text`, [hashToken(token), label, by]);
   res.status(201).json({ ok: true, id: r.rows[0].id, url: `${SITE}/pgi-register?k=${token}` });
 }));
+// BI_SERVER_REGISTER_WEEKLY_v1 - the Friday registration email to PGI America.
+const emailOk = (v: unknown) => { const x = String(v ?? "").trim().toLowerCase(); return x && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x) ? x.slice(0, 200) : null; };
+pgiRegisterStaffRouter.get("/pgi-register/weekly", wrap(async (_req, res) => {
+  const [s, sends] = await Promise.all([weeklySettings(db()),
+    db().query(`SELECT sent_at, to_address, cc_address, firms, new_firms, is_test FROM bi_pgi_register_sends ORDER BY sent_at DESC LIMIT 12`)]);
+  res.json({ ok: true, settings: s, sends: sends.rows });
+}));
+pgiRegisterStaffRouter.put("/pgi-register/weekly", wrap(async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can change this." });
+  const to = emailOk(req.body?.to_address), cc = emailOk(req.body?.cc_address);
+  if (req.body?.enabled && !to) return res.status(400).json({ ok: false, error: "to_required", message: "Enter PGI America's notice email address first." });
+  await saveWeeklySettings(db(), { enabled: !!req.body?.enabled, to_address: to, cc_address: cc }, String((req as any).user?.name ?? "").slice(0, 120) || null);
+  res.json({ ok: true, settings: await weeklySettings(db()) });
+}));
+pgiRegisterStaffRouter.post("/pgi-register/weekly/test", wrap(async (req, res) => {
+  if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can send this." });
+  const to = emailOk(req.body?.to);
+  if (!to) return res.status(400).json({ ok: false, error: "to_required", message: "Enter the address for the test." });
+  await syncRegister(db());
+  const r = await sendWeekly(db(), (m) => sendBiMarketingEmail(m), { to, cc: null, now: new Date(), test: true, weekKey: null });
+  res.json({ ok: true, ...r });
+}));
+export function startRegisterWeeklyJob(): void {
+  const tick = () => { void syncRegister(db()).then(() => runWeeklyTick(db(), (m) => sendBiMarketingEmail(m)))
+    .catch((err) => logger.warn({ err: (err as Error)?.message }, "bi.pgi_register.weekly_failed")); };
+  setInterval(tick, 30 * 60 * 1000).unref();
+}
 pgiRegisterStaffRouter.post("/pgi-register/links/:id/revoke", wrap(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can switch a link off." });
   if (!UUID.test(String(req.params.id))) return res.status(404).json({ ok: false, error: "not_found" });
