@@ -141,7 +141,7 @@ export async function saveMyProfile(db: Db, me: Me, b: { name?: unknown; invites
   return myProfile(db, me);
 }
 
-async function myCounts(db: Db, me: Me) {
+export async function myCounts(db: Db, me: Me) {
   const r = (await db.query(
     `SELECT count(*) FILTER (WHERE done_at >= date_trunc('day', now()))::int AS today,
             count(*) FILTER (WHERE kind = 'invite' AND done_at >= date_trunc('day', now()))::int AS invites_today,

@@ -36,6 +36,7 @@ import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob
 import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
 import biLinkedInEventRegistrations from "./routes/biLinkedInEventRegistrations"; // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1
 import { biLinkedInConnectRouter, biLinkedInServiceRouter } from "./routes/biLinkedInConnectRoutes"; // BI_SERVER_LINKEDIN_CONNECT_v1
+import { biWidgetRouter } from "./routes/biWidgetRoutes"; // BI_SERVER_MARKETING_WIDGET_v1
 import biAuthRoutes, { biAppApplicantRoutes } from "./routes/biAuthRoutes";
 import biCommissionRoutes from "./routes/biCommissionRoutes";
 import biCrmRoutes from "./routes/biCrmRoutes";
@@ -372,6 +373,7 @@ app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter); // BI_SERVER_PGI_REG
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInEventRegistrations); // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1 - service JWT, before staff auth
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInServiceRouter); // BI_SERVER_LINKEDIN_CONNECT_v1 - service JWT, before staff auth
 app.use("/api/v1/bi", requireAuth, biLinkedInConnectRouter); // BI_SERVER_LINKEDIN_CONNECT_v1 - staff
+app.use("/api/v1/bi", requireAuth, biWidgetRouter); // BI_SERVER_MARKETING_WIDGET_v1 - staff
 app.use("/api/v1/bi", requireAuth, marketingEventsRouter); // BI_SERVER_MARKETING_EVENTS_v1 - events Tony works, people met, follow-ups
 app.use("/api/v1/bi", requireAuth, biFlowRoutes); // BI_SERVER_EMAIL_FLOWS_v1 - email flows (open / click decides the next email)
 app.use("/api/v1/bi", requireAuth, biCustomFieldsRoutes); // BI_SERVER_CUSTOM_FIELDS_v1 - staff; Admins change fields
