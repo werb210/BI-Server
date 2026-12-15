@@ -58,6 +58,27 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     expect(r2.body.rows[0].stage).toBe("Replied");
   });
 
+  // BI_SERVER_REGISTER_LINKEDIN_v1
+  it("registers a lender who accepted our LinkedIn invitation or replied on LinkedIn, but not an imported connection who hasn't replied", async () => {
+    const acc = await seedCompany({ legal_name: "Accept Bank" });
+    const rep = await seedCompany({ legal_name: "Reply Lending" });
+    const imp = await seedCompany({ legal_name: "Old Friend Bank" });
+    const a = await seedContact(acc.id, { full_name: "Ann Accept" });
+    const b = await seedContact(rep.id, { full_name: "Ben Reply" });
+    const c = await seedContact(imp.id, { full_name: "Cal Import" });
+    await tagLender(a.id); await tagLender(b.id); await tagLender(c.id);
+    const t1 = new Date(Date.now() - 3 * 86_400_000), t2 = new Date(Date.now() - 2 * 86_400_000);
+    await pool.query(`UPDATE bi_contacts SET linkedin_status = 'connected', linkedin_status_at = $2 WHERE id = ANY($1::uuid[])`, [[a.id, c.id], t1]);
+    await pool.query(`INSERT INTO bi_li_connections (user_id, contact_id) VALUES ('todd', $1)`, [c.id]);
+    const seq = await pool.query(`INSERT INTO bi_li_sequences (name) VALUES ('t') RETURNING id`);
+    await pool.query(`INSERT INTO bi_li_enrollments (sequence_id, contact_id, replied_at) VALUES ($1, $2, $3)`, [seq.rows[0].id, b.id, t2]);
+    const r = await request(makeApp()).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
+    expect(r.status).toBe(200);
+    const by = Object.fromEntries(r.body.rows.map((x: any) => [x.company, x.registered_reason]));
+    expect(by).toEqual({ "Accept Bank": "accepted our LinkedIn invitation", "Reply Lending": "replied on LinkedIn" });
+    await pool.query(`TRUNCATE bi_li_sequences, bi_li_connections CASCADE`);
+  });
+
   it("shows the register on a private link until it is switched off", async () => {
     const app = makeApp();
     const made = await request(app).post("/api/v1/bi/pgi-register/links").set("Authorization", `Bearer ${admin()}`).send({ label: "PGI America" });

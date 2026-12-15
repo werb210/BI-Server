@@ -45,6 +45,22 @@ export async function syncRegister(db: Db): Promise<number> {
                                       (e.met_at, 'met with us'), (e.demo_at, 'had a demo')) AS x(at, reason)
           WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
          UNION ALL
+         -- BI_SERVER_REGISTER_LINKEDIN_v1 (Todd 2026-12-14) - a lender or bank person accepted our LinkedIn invitation or
+         -- replied to a LinkedIn message. People we were already connected with (imported connections) count only once they reply.
+         SELECT c.company_id, x.at, x.reason, NULL::uuid
+           FROM bi_contacts c
+           CROSS JOIN LATERAL (
+             SELECT min(a.done_at) AS at, 'accepted our LinkedIn invitation' AS reason FROM bi_li_actions a
+              WHERE a.contact_id = c.id AND a.kind = 'accept' AND a.outcome = 'accepted'
+             UNION ALL
+             SELECT c.linkedin_status_at, 'accepted our LinkedIn invitation'
+              WHERE c.linkedin_status = 'connected' AND NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id)
+             UNION ALL
+             SELECT min(en.replied_at), 'replied on LinkedIn' FROM bi_li_enrollments en WHERE en.contact_id = c.id
+           ) AS x
+          WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
+            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
+         UNION ALL
          SELECT coalesce(i.company_id, c.company_id), coalesce(i.opened_at, i.submitted_at),
                 CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END,
                 (SELECT f.rep_id FROM bi_field_contacts f WHERE f.contact_id = i.contact_id ORDER BY f.created_at LIMIT 1)
