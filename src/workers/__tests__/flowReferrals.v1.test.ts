@@ -41,3 +41,18 @@ describe("colleagues named in an auto-reply", () => {
     expect(calls.some(([s]) => /SET secondary_email = \$3/.test(s))).toBe(true);
   });
 });
+
+describe("BI_SERVER_AUTO_REPLY_PHONE_ONLY_v1", () => {
+  it("adds a colleague named with only a phone number as a contact to call", async () => {
+    const { db, calls } = fakeDb();
+    const n = await addReferrals(db, { from: "scohen@rcap.com", at: "x", auto_reply: true, left: false, referrals: [], phone_only: [{ name: "Lina Roberge", phone: "514-286-4555" }] });
+    expect(n).toBe(1);
+    const ins = calls.find(([s]) => /INSERT INTO bi_contacts/.test(s))!;
+    expect(ins[1].slice(0, 5)).toEqual(["Lina Roberge", "Lina", "Roberge", "+15142864555", "co1"]);
+  });
+  it("skips a phone-only colleague who is already a contact", async () => {
+    const { db, calls } = fakeDb(["+15142864555"]);
+    expect(await addReferrals(db, { from: "scohen@rcap.com", at: "x", auto_reply: true, left: false, referrals: [], phone_only: [{ name: "Lina Roberge", phone: "514-286-4555" }] })).toBe(0);
+    expect(calls.some(([s]) => /INSERT INTO bi_contacts/.test(s))).toBe(false);
+  });
+});

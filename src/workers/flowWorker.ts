@@ -28,7 +28,7 @@ export type FlowDeps = {
   replies?: (mailbox: string, since: Date) => Promise<{ connected: boolean; replies: FlowReply[] }>;
 };
 // BI_SERVER_AUTO_REPLY_REFERRALS_v1 - an auto-reply can say the person has left and name colleagues to contact instead.
-export type FlowReply = { from: string; at: string; subject?: string; snippet?: string; mailbox?: string; auto_reply?: boolean; left?: boolean; referrals?: Array<{ email: string; name: string | null; phone: string | null }> };
+export type FlowReply = { from: string; at: string; subject?: string; snippet?: string; mailbox?: string; auto_reply?: boolean; left?: boolean; referrals?: Array<{ email: string; name: string | null; phone: string | null }>; phone_only?: Array<{ name: string; phone: string }> };
 const liveDeps: FlowDeps = {
   send: (m) => sendBiMarketingEmail(m),
   attachments: (ids) => loadAttachments(ids),
@@ -167,6 +167,25 @@ export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
       [name, parts[0] ?? null, parts.slice(1).join(" ") || null, ref.email, orig.company_id, tags, orig.country,
         `Named in ${orig.full_name ?? rep.from}'s automatic reply${ref.phone ? ` (phone given: ${ref.phone})` : ""}.`, referralPhone(ref.phone)],
     );
+    added += ins.rowCount ?? 0;
+  }
+  // BI_SERVER_AUTO_REPLY_PHONE_ONLY_v1 (Todd 2026-12-17) - a colleague named with only a phone number ("please contact
+  // Lina Roberge 514-286-4555") becomes a contact to call: no email, so no flow emails, but on the company with the phone.
+  for (const ref of (rep.phone_only ?? []).slice(0, 3)) {
+    const name = String(ref.name ?? "").trim();
+    const phone = referralPhone(ref.phone);
+    if (!name || !phone) continue;
+    const exists = await db.query(
+      `SELECT 1 FROM bi_contacts WHERE phone_e164 = $1 OR (company_id IS NOT DISTINCT FROM $2 AND lower(btrim(full_name)) = lower($3)) LIMIT 1`,
+      [phone, orig.company_id, name]);
+    if (exists.rowCount) continue;
+    const parts = name.split(/\s+/);
+    const tags = Array.from(new Set([...(orig.tags ?? []), "referred by auto-reply"]));
+    const ins = await db.query(
+      `INSERT INTO bi_contacts (full_name, first_name, last_name, phone_e164, company_id, tags, country, notes, source_first, outreach_status, outreach_updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, 'auto-reply referral', 'cold', now()) RETURNING id`,
+      [name, parts[0] ?? null, parts.slice(1).join(" ") || null, phone, orig.company_id, tags, orig.country,
+        `Named in ${orig.full_name ?? rep.from}'s automatic reply with a phone number only (${ref.phone}). Call to introduce PGI.`]);
     added += ins.rowCount ?? 0;
   }
   if (rep.left && orig.excluded && !added) return 0; // already noted on an earlier pass
