@@ -74,7 +74,7 @@ const SPEC = {
         required: ["amount", "pgi_limit", "q_ca_loan_type"],
         properties: {
           amount:           { type: "number", minimum: 1, description: "In the currency of the country of business. Canada: $50,000 to $1,000,000. Carrier q41_loan_amount.", example: 2000000 },
-          pgi_limit:        { type: "number", minimum: 1, maximum: 5000000, description: "In the currency of the country of business. US: up to $5,000,000 and 90% of `amount` (secured) or 70% (unsecured). Canada: up to $1,000,000 and 80% of `amount`. Carrier q42_pgi_limit.", example: 1500000 },
+          pgi_limit:        { type: "number", minimum: 1, maximum: 5000000, description: "In the currency of the country of business. US: up to $5,000,000 and 80% of `amount` (secured) or 60% (unsecured). Canada: up to $1,000,000 and 80% of `amount`. Carrier q42_pgi_limit.", example: 1500000 },
           q_ca_loan_type:   { type: "string", enum: ["Commercial Mortgage", "Other Secured Loan", "Unsecured Loan"], description: "`Unsecured Loan` is US only." },
           use_of_proceeds:  { type: "string", enum: ["working_capital", "acquisition", "expansion", "equipment", "real_estate", "refinance"] },
           loan_funding_date: { type: "string", format: "date", example: "2026-06-15" },

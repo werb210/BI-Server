@@ -168,7 +168,7 @@ export function validatePgiSubmissionV2(input: unknown): { ok: true; value: PgiS
 
   // BI_SERVER_BLOCK_v351_CARRIER_CORRECTIONS_v1 — Boreal-side $50K floor added.
   // BI_SERVER_BLOCK_v353_PGI_COVERAGE_CAP_v1 — pgi_limit ≤ 80% of loan_amount.
-  const lim = limitsFor(fd.q0_country); // BI_SERVER_US_MARKET_LIMITS_v1 - Canada $1,000,000 / 80%; United States $5,000,000 / 90%
+  const lim = limitsFor(fd.q0_country); // BI_SERVER_US_MARKET_LIMITS_v1 - Canada $1,000,000 / 80%; United States $5,000,000 / 80%
   void LOAN_AMOUNT_MAX; void PGI_LIMIT_MAX; void PGI_COVERAGE_RATIO;
   const loan = Number(fd.q41_loan_amount);
   if (!Number.isFinite(loan) || loan <= 0) issues.push({ field: "form_data.q41_loan_amount", message: "must be > 0" });
