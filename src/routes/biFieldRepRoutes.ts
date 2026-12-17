@@ -16,6 +16,7 @@
 //   PATCH /field-reps/:id  { active }
 //   GET  /field-reps/:id/contacts
 import { Router, type NextFunction, type Request, type Response } from "express";
+import { controlOutreach } from "../services/fieldReps";
 import OpenAI from "openai";
 import { pool } from "../db";
 import { env } from "../platform/env";
@@ -236,7 +237,7 @@ fieldPublicRouter.get("/field/agreement-link", repLimiter, async (req: Request, 
   }
 });
 
-const CONTACT_COLS = `id::text, audience, full_name, company_name, title, email, phone_e164, notes, source, created_at,
+const CONTACT_COLS = `id::text, pgi_control, audience, full_name, company_name, title, email, phone_e164, notes, source, created_at,
   email_sent_at, email_opened_at, email_error, sms_due_at, sms_sent_at, rep_stage, rep_stage_at`;
 /** What the rep sees beside each contact. */
 export function contactStatus(c: { email?: string | null; email_sent_at?: unknown; email_opened_at?: unknown; email_error?: unknown; sms_sent_at?: unknown; sms_due_at?: unknown }): string {
@@ -274,6 +275,20 @@ fieldPublicRouter.post("/field/contacts", repLimiter, requireRep, requireSigned,
 });
 
 // BI_SERVER_REP_STAGES_v1 - the rep moves a contact to a new stage (with an optional note).
+fieldPublicRouter.post("/field/contacts/:id/outreach", repLimiter, requireRep, requireSigned, async (req,res) => {
+  const mode=req.body?.mode;
+  if (!["rep","enroll","handoff"].includes(mode) || !/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.sendStatus(400);
+  const changed=await controlOutreach(db(),(req as any).rep.id,req.params.id,mode);
+  res.sendStatus(changed?204:404);
+});
+
+fieldPublicRouter.get("/field/replies",repLimiter,requireRep,requireSigned,async(req,res)=>{
+  const rows=await db().query(`SELECT j.id,j.updated_at,f.id field_contact_id,j.channel,j.payload->>'kind' kind
+    FROM bi_pgi_outbox j JOIN bi_field_contacts f ON f.contact_id=j.contact_id AND f.rep_id=j.rep_id
+    WHERE j.rep_id=$1 AND j.channel='human' AND j.state='manual' ORDER BY j.updated_at DESC`,[(req as any).rep.id]);
+  res.json({ok:true,rows:rows.rows});
+});
+
 fieldPublicRouter.patch("/field/contacts/:id", repLimiter, requireRep, requireSigned, async (req: Request, res: Response) => {
   const rep = (req as any).rep as Rep;
   const id = String(req.params.id ?? "");

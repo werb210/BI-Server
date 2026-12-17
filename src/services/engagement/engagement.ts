@@ -129,7 +129,9 @@ export async function syncEngagement(db: Db): Promise<Record<string, number>> {
 export async function assignOwners(db: Db): Promise<number> {
   const need = await db.query(
     `SELECT e.contact_id, f.owner_user_id, f.owner_name FROM bi_engagement e LEFT JOIN bi_flows f ON f.id = e.flow_id
-      WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NULL ORDER BY e.follow_up_due_at LIMIT 500`,
+      WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NULL
+      AND NOT EXISTS(SELECT FROM bi_pgi_owners o JOIN bi_contacts c ON c.company_id=o.company_id WHERE c.id=e.contact_id AND o.pgi_control<>'handoff')
+      ORDER BY e.follow_up_due_at LIMIT 500`,
   );
   if (!need.rows.length) return 0;
   const { followers } = await getSettings(db);
@@ -160,7 +162,7 @@ export async function contactIdsByEmail(db: Db, email: string): Promise<string[]
   if (!e.includes("@")) return [];
   const r = await db.query(
     `SELECT id FROM bi_contacts WHERE lower(btrim(email)) = $1 OR lower(btrim(coalesce(secondary_email, ''))) = $1`, [e]);
-  return r.rows.map((x) => String(x.id));
+  return r.rows.length === 1 ? [String(r.rows[0].id)] : [];
 }
 
 async function ensureRow(db: Db, contactId: string): Promise<void> {
@@ -174,6 +176,7 @@ async function logEvent(db: Db, contactId: string, kind: string, detail: Record<
 /** A reply someone sent: what kind it is, and a follow-up unless it closes the door. Only for contacts we marketed to. */
 export async function recordReply(db: Db, input: { contactId: string; at: Date; subject?: string | null; body?: string | null; mailbox?: string | null }): Promise<ReplyKind | null> {
   // Only people the flows emailed: a stranger writing in is not a marketing reply.
+  if (/auto(matic)?[ -]?(reply|response)|out of (the )?office|delivery (failure|status notification)/i.test([input.subject,input.body].join(" "))) return null;
   const ex = await db.query(
     `SELECT 1 FROM bi_engagement WHERE contact_id = $1 UNION ALL
      SELECT 1 FROM bi_flow_members WHERE contact_id = $1 AND first_sent_at IS NOT NULL LIMIT 1`, [input.contactId]);
@@ -191,7 +194,13 @@ export async function recordReply(db: Db, input: { contactId: string; at: Date; 
       WHERE contact_id = $1`,
     [input.contactId, input.at, kind, input.subject ? String(input.subject).slice(0, 300) : null, snippet, input.mailbox ?? null, closes],
   );
-  await logEvent(db, input.contactId, "replied", { kind, subject: input.subject ?? null, mailbox: input.mailbox ?? null }, null, input.at);
+  const flow = await db.query(`SELECT m.flow_id FROM bi_flow_members m JOIN bi_flows f ON f.id=m.flow_id
+    WHERE m.contact_id=$1 AND m.first_sent_at <= $2 AND f.audience='lender'
+      AND (lower(btrim(f.reply_to))=lower(btrim($3)) OR lower(btrim($3))=lower(btrim($4)))
+      AND NOT EXISTS (SELECT FROM bi_contacts c WHERE c.id<>m.contact_id AND lower(m.email) IN (lower(c.email),lower(c.secondary_email)))
+    ORDER BY m.first_sent_at DESC LIMIT 1`,[input.contactId,input.at,input.mailbox||null,process.env.BI_SENDGRID_FROM_EMAIL||process.env.SENDGRID_FROM||null]);
+  const verified = !!flow.rows.length && !!snippet && !/^(thanks|thank you|ok|okay|hello|hi)[.! ]*$/i.test(snippet) && ["interested","question","not_now","not_interested"].includes(kind);
+  await logEvent(db, input.contactId, "replied", { kind, verified, flow:flow.rows[0]?.flow_id, subject: input.subject ?? null, mailbox: input.mailbox ?? null }, null, input.at);
   return kind;
 }
 
@@ -240,6 +249,7 @@ export async function createFollowUpTasks(db: Db, task: (owner: string, title: s
             GREATEST(e.replied_at, e.booked_at) AS trig, c.full_name, c.organization_name, c.email, c.phone_e164, f.name AS flow_name
        FROM bi_engagement e JOIN bi_contacts c ON c.id = e.contact_id LEFT JOIN bi_flows f ON f.id = e.flow_id
       WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NOT NULL AND e.follow_up_reason IN ('replied', 'booked')
+        AND NOT EXISTS(SELECT FROM bi_pgi_owners o WHERE o.company_id=c.company_id AND o.pgi_control<>'handoff')
         AND e.task_for IS DISTINCT FROM GREATEST(e.replied_at, e.booked_at) LIMIT 100`,
   );
   let n = 0;

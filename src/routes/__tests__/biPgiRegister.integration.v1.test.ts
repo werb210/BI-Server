@@ -59,7 +59,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
   });
 
   // BI_SERVER_REGISTER_LINKEDIN_v1
-  it("registers a lender who accepted our LinkedIn invitation or replied on LinkedIn, but not an imported connection who hasn't replied", async () => {
+  it("registers only a verified LinkedIn reply, never acceptance, but not an imported connection who hasn't replied", async () => {
     const acc = await seedCompany({ legal_name: "Accept Bank" });
     const rep = await seedCompany({ legal_name: "Reply Lending" });
     const imp = await seedCompany({ legal_name: "Old Friend Bank" });
@@ -72,10 +72,16 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI register (real DB)", () => {
     await pool.query(`INSERT INTO bi_li_connections (user_id, contact_id) VALUES ('todd', $1)`, [c.id]);
     const seq = await pool.query(`INSERT INTO bi_li_sequences (name) VALUES ('t') RETURNING id`);
     await pool.query(`INSERT INTO bi_li_enrollments (sequence_id, contact_id, replied_at) VALUES ($1, $2, $3)`, [seq.rows[0].id, b.id, t2]);
+    await pool.query(`INSERT INTO bi_li_enrollments(sequence_id,contact_id) VALUES ($1,$2)`,[seq.rows[0].id,a.id]);
+    await pool.query(`UPDATE bi_li_enrollments SET assigned_to='todd' WHERE sequence_id=$1`,[seq.rows[0].id]);
+    await pool.query(`INSERT INTO bi_li_actions(enrollment_id,sequence_id,contact_id,step,kind,outcome,done_by,substantive)
+      SELECT id,sequence_id,contact_id,0,CASE WHEN contact_id=$2 THEN 'reply' ELSE 'accept' END,
+        CASE WHEN contact_id=$2 THEN 'replied' ELSE 'accepted' END,'todd',contact_id=$2
+      FROM bi_li_enrollments WHERE sequence_id=$1`,[seq.rows[0].id,b.id]);
     const r = await request(makeApp()).get("/api/v1/bi/pgi-register").set("Authorization", `Bearer ${admin()}`);
     expect(r.status).toBe(200);
     const by = Object.fromEntries(r.body.rows.map((x: any) => [x.company, x.registered_reason]));
-    expect(by).toEqual({ "Accept Bank": "accepted our LinkedIn invitation", "Reply Lending": "replied on LinkedIn" });
+    expect(by).toEqual({ "Reply Lending": "replied on LinkedIn" });
     await pool.query(`TRUNCATE bi_li_sequences, bi_li_connections CASCADE`);
   });
 

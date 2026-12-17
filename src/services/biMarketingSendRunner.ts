@@ -17,6 +17,8 @@ export async function drainBiSendQueue(pool: Pool): Promise<boolean> {
     for (const contact of contacts.rows) {
       const state = await pool.query("SELECT status FROM bi_marketing_send_jobs WHERE id=$1", [job.id]);
       if (state.rows[0]?.status === "cancelled") return true;
+      const guard = await pool.query("SELECT bi_pgi_blocked($1,'email') reason",[contact.id]);
+      if (guard.rows[0]?.reason) continue;
       const inserted = await pool.query(`INSERT INTO bi_marketing_send_recipients(job_id,contact_id,email)
         VALUES($1,$2,$3) ON CONFLICT(job_id,contact_id) DO NOTHING RETURNING id`, [job.id, contact.id, contact.email]);
       if (!inserted.rowCount) continue;

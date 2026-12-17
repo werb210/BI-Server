@@ -161,7 +161,7 @@ export function defaultGraph(): Graph {
       inmail: { kind: "inmail", subject: "Personal guarantee insurance for {company}'s borrowers", text: "Hi {first_name}, I sent a connection request a few days ago. We work with US lenders on personal guarantee insurance, which helps owners who hesitate at the guarantee say yes. Worth a short call?\n\n{my_name}", next: "hasEmail" },
       hasEmail: { kind: "if_has_email", yes: "email", no: "task" },
       email: { kind: "email", subject: "Personal guarantee insurance for {company}", text: "Hi {first_name},\n\nI tried to reach you on LinkedIn. We work with US lenders on personal guarantee insurance, which helps business owners who hesitate at the guarantee say yes. Would a short call be useful?\n\n{my_name}", next: "end" },
-      task: { kind: "task", text: "Find another way to reach {first_name} at {company} (phone or a colleague).", next: "end" },
+      task: { kind: "task", text: "Review permitted digital follow-up for {first_name} at {company}.", next: "end" },
       end: { kind: "end" },
     },
   };

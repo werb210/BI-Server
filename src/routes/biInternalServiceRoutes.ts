@@ -138,6 +138,7 @@ router.post("/engagement/reply", async (req: Request, res: Response) => {
     const email = String(req.body?.email ?? "").trim().toLowerCase();
     const at = new Date(String(req.body?.at ?? ""));
     if (!EMAIL_RE.test(email) || Number.isNaN(at.getTime())) return res.status(400).json({ ok: false, error: "email_and_at_required" });
+    if (req.body?.auto_reply || req.body?.automated) return res.json({ok:true,matched:0,kinds:[]});
     const kinds: string[] = [];
     for (const id of await contactIdsByEmail(pool, email)) {
       const k = await recordReply(pool, { contactId: id, at, subject: req.body?.subject ?? null, body: req.body?.body ?? null, mailbox: req.body?.mailbox ?? null });
