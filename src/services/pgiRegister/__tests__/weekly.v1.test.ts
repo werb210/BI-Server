@@ -32,10 +32,21 @@ describe("weekly registration email to PGI America", () => {
     expect(mail.mock.calls.map((c) => c[0].to)).toEqual(["notices@pgi.test", "todd@boreal.test", "andrew@boreal.test"]);
     const m = mail.mock.calls[0]![0];
     expect(m.text).toContain(REGISTRATION_TEXT);
-    expect(m.text).toContain("Prairie Bank - Fargo, ND, US - prairie.test - Sam Lee, SVP - registered");
+    expect(m.text).toContain("Prairie Bank - Fargo, ND, US - prairie.test - Sam Lee, SVP - clicked a link");
+    expect(m.text).toContain("1 firm registered this week; 2 registered in total.");
+    expect(m.html).toContain("<th");
+    expect(m.html).toContain('href="https://prairie.test"');
     expect(m.text).not.toContain("Old Bank -");
     expect(m.text).toContain("all 2 firms");
-    expect(Buffer.from(m.attachments[0].content, "base64").toString()).toContain("Old Bank");
+    // BI_SERVER_REGISTER_WEEKLY_v3 - an Excel workbook: this week, and everything registered.
+    expect(m.attachments[0].filename).toMatch(/\.xlsx$/);
+    const { default: ExcelJS } = await import("exceljs");
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(m.attachments[0].content, "base64") as any);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(["This week", "All registered"]);
+    expect(String(wb.getWorksheet("This week")!.getCell(1, 1).value)).toContain("section 5.1");
+    expect(wb.getWorksheet("This week")!.getCell(5, 2).value).toBe("Prairie Bank");
+    expect(wb.getWorksheet("All registered")!.getRow(6).getCell(2).value).toBe("Old Bank");
     expect(db.inserts[0]).toEqual(["notices@pgi.test", "todd@boreal.test, andrew@boreal.test", 2, 1, false, "2026-12-18"]);
   });
   it("does nothing when switched off, without an address, or already sent this Friday", async () => {
