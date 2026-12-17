@@ -33,6 +33,7 @@ import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
 import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
+import { kbPublicRouter, kbStaffRouter, startKbBatchJob } from "./routes/biKbRoutes"; // BI_SERVER_PGI_KB_v1
 import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
 import biLinkedInEventRegistrations from "./routes/biLinkedInEventRegistrations"; // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1
 import { biLinkedInConnectRouter, biLinkedInServiceRouter } from "./routes/biLinkedInConnectRoutes"; // BI_SERVER_LINKEDIN_CONNECT_v1
@@ -266,6 +267,7 @@ app.use("/api/v1/bi/marketing", biCors, biMarketingEmailAssetPublicRouter);
 
 // BI_SERVER_EMAIL_LOGO_v24 - public brand asset; keep above every matching
 // requireAuth mount so mail clients and image proxies can fetch it unauthenticated.
+app.use("/api/v1/bi", biCors, kbPublicRouter); // BI_SERVER_PGI_KB_v1 - the public knowledge base on boreal.insure/questions
 app.use("/api/v1/bi", biCors, pgiRegisterPublicRouter); // BI_SERVER_PGI_REGISTER_v1 - read-only register (private link) and partner intake
 app.use("/api/v1/bi", biCors, biPublicBrandRoutes);
 app.use("/api/v1/bi", biCors, biVisitorTrackRoutes); // BI_SERVER_BLOCK_v568 - public journey collector
@@ -369,6 +371,7 @@ app.use("/api/v1/bi", requireAuth, biCompanyActivityRoutes); // BI_SERVER_v789 [
 app.use("/api/v1/bi", requireAuth, biContactMergeRoutes); // BI_SERVER_v789 [90] staff-only per route
 app.use("/api/v1/bi", requireAuth, biContactAnalyticsRoutes); // BI_SERVER_CONTACT_ANALYTICS_v271
 app.use("/api/v1/bi", requireAuth, biEngagementRoutes); // BI_SERVER_ENGAGEMENT_v1 - PGI outreach tracking
+app.use("/api/v1/bi", requireAuth, kbStaffRouter); // BI_SERVER_PGI_KB_v1 - review and publish answers
 app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter); // BI_SERVER_PGI_REGISTER_v1 - register of firms we introduced
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInEventRegistrations); // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1 - service JWT, before staff auth
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInServiceRouter); // BI_SERVER_LINKEDIN_CONNECT_v1 - service JWT, before staff auth
@@ -712,6 +715,7 @@ async function bootstrapInner() {
       ["carrierHealth",    startCarrierHealthJob],
       ["companyFromEmail", startCompanyFromEmailJob], // BI_SERVER_COMPANY_FROM_EMAIL_v1
       ["fieldFollowUp",    startFieldFollowUpJob], // BI_SERVER_FIELD_REPS_v1 - the 72-hour follow-up text
+      ["kbBatch",          startKbBatchJob], // BI_SERVER_PGI_KB_v1 - new questions to PGI America every 20 minutes
       ["registerWeekly",   startRegisterWeeklyJob], // BI_SERVER_REGISTER_WEEKLY_v1 - Friday registration email to PGI America
     ] as const) {
       try { fn(); } catch (e) {

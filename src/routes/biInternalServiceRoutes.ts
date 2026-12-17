@@ -121,6 +121,17 @@ router.post("/email/signature", async (req: Request, res: Response) => {
   } catch (err) { res.status(500).json({ ok: false, error: "email_signature_failed", requestId: logHiddenError(req, err, "email_signature_failed") }); }
 });
 
+// BI_SERVER_PGI_KB_v1 - PGI America's reply to a knowledge-base email ("[PGI-Q XXXXXX]" in the subject), passed on by
+// BF-Server's reply catcher. The answers wait for staff review.
+router.post("/kb/reply", async (req: Request, res: Response) => {
+  try {
+    const { takeReply } = await import("../services/kb/kb");
+    const at = new Date(String(req.body?.at ?? ""));
+    const r = await takeReply(pool as any, { subject: String(req.body?.subject ?? ""), body: String(req.body?.body ?? ""), at: Number.isNaN(at.getTime()) ? new Date() : at });
+    res.json({ ok: true, ...r });
+  } catch (err) { res.status(500).json({ ok: false, error: "kb_reply_failed", requestId: logHiddenError(req, err, "kb_reply_failed") }); }
+});
+
 router.post("/engagement/reply", async (req: Request, res: Response) => {
   try {
     const { contactIdsByEmail, recordReply } = await import("../services/engagement/engagement");

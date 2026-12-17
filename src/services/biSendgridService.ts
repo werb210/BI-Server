@@ -9,6 +9,8 @@ export interface SendgridMessage {
   fromEmail?: string;
   fromName?: string;
   replyTo?: string;
+  /** BI_SERVER_PGI_KB_v1 - people copied on the one email (so a reply-all reaches them). */
+  cc?: string[];
   /** One-to-one service mail (a contract to sign, a PIN): no unsubscribe footer or list headers. */
   transactional?: boolean;
   /** Carried back on every event for this email (open, click, bounce), so it can be tied to what sent it. */
@@ -96,6 +98,7 @@ export async function sendBiMarketingEmail(message: SendgridMessage): Promise<Se
     to: message.to,
     from: { email: message.fromEmail || defaultFrom, name: message.fromName || "Boreal Risk Management" },
     replyTo: message.replyTo,
+    ...(message.cc?.length ? { cc: message.cc } : {}),
     subject: message.subject,
     html: body.html,
     text: body.text,
