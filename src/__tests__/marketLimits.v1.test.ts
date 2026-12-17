@@ -4,9 +4,9 @@ import { limitsFor, marketOf } from "../lib/validation/marketLimits";
 import { evaluatePublicSubmitGates } from "../services/biPublicFormGates";
 
 describe("limits by country", () => {
-  it("Canada is unchanged; the United States is $5,000,000 and 90% (70% unsecured)", () => {
+  it("Canada is unchanged; the United States is $5,000,000 and 80% (60% unsecured)", () => {
     expect(limitsFor("CA")).toMatchObject({ loanMax: 1_000_000, pgiLimitMax: 1_000_000, ratio: 0.8, currency: "CAD" });
-    expect(limitsFor("US")).toMatchObject({ pgiLimitMax: 5_000_000, ratio: 0.9, ratioUnsecured: 0.7, currency: "USD" });
+    expect(limitsFor("US")).toMatchObject({ pgiLimitMax: 5_000_000, ratio: 0.8, ratioUnsecured: 0.6, currency: "USD" });
     expect(marketOf("usa")).toBe("US");
     expect(marketOf(undefined)).toBe("CA");
   });

@@ -1,7 +1,7 @@
 // BI_SERVER_PREMIUM_BY_COUNTRY_v1 - indicative premium = insured amount x rate, by the country of the business.
 //
 //   Canada:        2.7% a year; loan up to $1,000,000; insured amount up to 80% of the loan.
-//   United States: 2.0% a year; cover up to $5,000,000; insured amount up to 90% of a secured loan, 70% of an
+//   United States: 2.0% a year; cover up to $5,000,000; insured amount up to 80% of a secured loan, 60% of an
 //                  unsecured one (PGicover US one-pager, November 2026; rate confirmed by the carrier).
 // The older figures (1.6% secured / 4.0% unsecured, one $1,000,000 / 80% rule for everyone) are retired. This is an
 // estimate only: the insurer sets the premium after underwriting.

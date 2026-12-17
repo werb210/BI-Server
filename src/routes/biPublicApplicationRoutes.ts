@@ -224,7 +224,7 @@ router.post("/applications/score", publicApplicationLimiter, async (req, res) =>
       });
     }
   }
-  // BI_SERVER_US_MARKET_LIMITS_v1 - Canada keeps $1,000,000 and 80%; the United States is $5,000,000 and 90%.
+  // BI_SERVER_US_MARKET_LIMITS_v1 - Canada keeps $1,000,000 and 80%; the United States is $5,000,000 and 80%.
   const lim = limitsFor(b.country);
   void LOAN_MAX;
   if (Number(b.loan_amount) > lim.loanMax) return res.status(400).json({ error: "loan_amount_exceeds_max", max: lim.loanMax });
