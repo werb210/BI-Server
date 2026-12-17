@@ -61,6 +61,13 @@ export async function syncRegister(db: Db): Promise<number> {
           WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
             AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
          UNION ALL
+         -- BI_SERVER_PGI_KB_v1 - a lender or bank person asked a PGI question on boreal.insure/questions.
+         SELECT c.company_id, q.created_at, 'asked a PGI question on our website', NULL::uuid
+           FROM bi_kb_questions q
+           JOIN bi_contacts c ON c.id = q.contact_id
+          WHERE c.company_id IS NOT NULL AND q.role IN ('lender', 'bank')
+            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
+         UNION ALL
          SELECT coalesce(i.company_id, c.company_id), coalesce(i.opened_at, i.submitted_at),
                 CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END,
                 (SELECT f.rep_id FROM bi_field_contacts f WHERE f.contact_id = i.contact_id ORDER BY f.created_at LIMIT 1)
