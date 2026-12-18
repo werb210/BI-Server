@@ -33,6 +33,8 @@ import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
 import { acquisitionService, acquisitionStaff } from "./routes/biPgiAcquisition";
+import { heyReachReporting } from "./routes/biHeyReach";
+import { startHeyReachReporting } from "./services/heyreach/reporting";
 import { startAcquisition } from "./workers/pgiAcquisition";
 import { startBfPgiEvents } from "./workers/bfPgiEvents";
 import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
@@ -333,6 +335,7 @@ app.use("/api/v1/bi/naics", naicsLimiter);
 app.use("/api/v1/bi", biCors, biNaicsRoutes); // public NAICS lookup
 
 // Authenticated BI endpoints — every BI route lives under /api/v1/bi
+app.use("/api/v1/bi/heyreach/v1", biCors, biRateLimiter, enforceBIPrefix, requireAuth, heyReachReporting);
 app.use("/api/v1/bi", biCors, biRateLimiter, enforceBIPrefix, requireAuth, biRoutes);
 // BI_SERVER_BLOCK_v262_CARRIER_PATH_E2E_FIX_v3 — Removed the duplicate
 // biPublicApplicationRoutes mount under /api/v1/bi. It was shadowing
@@ -722,6 +725,7 @@ async function bootstrapInner() {
       ["fieldFollowUp",    startFieldFollowUpJob], // BI_SERVER_FIELD_REPS_v1 - the 72-hour follow-up text
       ["kbBatch",          startKbBatchJob], // BI_SERVER_PGI_KB_v1 - new questions to PGI America every 20 minutes
       ["pgiAcquisition", startAcquisition],
+      ["heyReachReporting", () => startHeyReachReporting(pool)],
       ["bfPgiEvents", startBfPgiEvents],
       ["registerWeekly",   startRegisterWeeklyJob], // BI_SERVER_REGISTER_WEEKLY_v1 - Friday registration email to PGI America
     ] as const) {
