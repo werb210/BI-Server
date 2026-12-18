@@ -10,7 +10,7 @@ import { campaignLink, recordVisit, receiveNotice, transaction } from "../../ser
 import { templateHash } from "../../services/acquisition/policy";
 import { syncRegister, reconciliation, registerReport } from "../../services/pgiRegister/register";
 import { runWeeklyTick } from "../../services/pgiRegister/weekly";
-import { acquisitionService } from "../../routes/biPgiAcquisition";
+import { acquisitionService, acquisitionStaff } from "../../routes/biPgiAcquisition";
 import { acquisitionTick, drainOne, evaluate, queueGraph } from "../../workers/pgiAcquisition";
 import { sendDue } from "../../workers/flowWorker";
 import { recordEvent } from "../../services/engagement/engagement";
@@ -147,6 +147,33 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI acquisition on synthetic firms",
     await acquisitionTick(pool);
     expect(await rows("SELECT FROM bi_flow_members")).toHaveLength(1);
     expect((await registerReport(pool))[0].rep_id).toBe(rep);
+  });
+  it("delegates manual work to a single staff member and respects rep take-back", async () => {
+    const [field] = await rows(
+      `WITH rep AS (INSERT INTO bi_field_reps(code,full_name,pin_hash) VALUES('rep','Tony','synthetic') RETURNING id)
+      INSERT INTO bi_field_contacts(rep_id,contact_id,source,track_token,audience)
+       SELECT id,$1,'card','card-token','lender' FROM rep RETURNING id,rep_id`,
+      [contactId],
+    );
+    await rows("UPDATE bi_contacts SET email=NULL WHERE id=$1", [contactId]);
+    await controlOutreach(pool, field.rep_id, field.id, "handoff");
+    await acquisitionTick(pool);
+    const [job] = await rows("SELECT id FROM bi_pgi_outbox WHERE state='manual' AND rep_id IS NULL");
+    const app = express();
+    app.use((req, res, next) => {
+      req.user = { staffUserId: req.header("actor"), role: "staff" };
+      next();
+    });
+    app.use(acquisitionStaff);
+    const act = (actor: string, op: string) => request(app).post(`/queue/${job.id}/${op}`).set("actor", actor);
+    const results = await Promise.all([act("staff1", "claim"), act("staff2", "claim")]);
+    expect(results.map((x) => x.status).sort()).toEqual([204, 404]);
+    const winner = results[0].status === 204 ? "staff1" : "staff2";
+    await acquisitionTick(pool);
+    await act(winner, "claim").expect(204);
+    await controlOutreach(pool, field.rep_id, field.id, "rep");
+    await act(winner, "claim").expect(409);
+    expect((await registerReport(pool))[0].rep_id).toBe(field.rep_id);
   });
   it("keeps bounces on permitted manual LinkedIn and respects the lookup budget", async () => {
     const n = await notice();

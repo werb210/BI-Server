@@ -12,6 +12,7 @@ import {
   visit,
 } from "../services/acquisition/events";
 import { backfillHistory } from "../services/acquisition/history";
+import { live, permitted, prospectSql } from "../services/acquisition/policy";
 import { evaluate } from "../workers/pgiAcquisition";
 import { syncRegister } from "../services/pgiRegister/register";
 
@@ -67,17 +68,45 @@ acquisitionStaff.get("/queue", async (req, res) => {
   );
   res.set("Cache-Control", "no-store").json(rows.rows);
 });
-acquisitionStaff.post("/queue/:id/complete", async (req, res) => {
-  if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
-  const actor = (req.user as any).staffUserId;
-  if (!actor) return res.sendStatus(403);
-  const result = await pool.query(
-    `UPDATE bi_pgi_outbox SET state='done',updated_at=now(),owner_id=$2
-  WHERE id=$1 AND state='manual' AND rep_id IS NULL AND (owner_id=$2 OR owner_id IS NULL) RETURNING id`,
-    [req.params.id, actor],
-  );
-  res.sendStatus(result.rowCount ? 204 : 404);
-});
+// Lock and revalidate before a person acts. A handoff delegates work only.
+// The original rep is retained on the company, evidence and register.
+for (const operation of ["claim", "complete"]) {
+  acquisitionStaff.post(`/queue/:id/${operation}`, async (req, res) => {
+    if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
+    const actor = (req.user as any).staffUserId;
+    if (!actor) return res.sendStatus(403);
+    const status = await transaction(pool, async (db) => {
+      const job = (
+        await db.query(
+          `SELECT * FROM bi_pgi_outbox WHERE id=$1 AND state='manual'
+        AND rep_id IS NULL AND (owner_id IS NULL OR owner_id=$2) FOR UPDATE`,
+          [req.params.id, actor],
+        )
+      ).rows[0];
+      if (!job) return 404;
+      if (operation === "complete" && job.owner_id !== actor) return 409;
+      if (job.channel === "linkedin") {
+        const c = (await db.query(prospectSql + " WHERE c.id=$2 FOR UPDATE OF c", [null, job.contact_id])).rows[0];
+        if (
+          !live() ||
+          !c ||
+          c.company_id !== job.company_id ||
+          !permitted(c, "linkedin") ||
+          (c.owner_id && actor !== c.owner_id) ||
+          (c.connection_owner && actor !== c.connection_owner)
+        )
+          return 409;
+      }
+      await db.query("UPDATE bi_pgi_outbox SET state=$2,owner_id=$3,updated_at=now() WHERE id=$1", [
+        job.id,
+        operation === "complete" ? "done" : "manual",
+        actor,
+      ]);
+      return 204;
+    });
+    res.sendStatus(status);
+  });
+}
 acquisitionStaff.get("/contacts/:id/evidence", async (req, res) => {
   if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
   res.set("Cache-Control", "no-store").json(

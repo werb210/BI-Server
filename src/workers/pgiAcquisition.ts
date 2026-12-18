@@ -95,7 +95,7 @@ export async function evaluate(db: PoolClient, dry: boolean) {
     );
     await db.query(
       `UPDATE bi_pgi_outbox SET state='cancelled',updated_at=now(),error='policy_changed'
-     WHERE contact_id=$1 AND channel='linkedin' AND state='manual' AND ($2<>'linkedin' OR owner_id IS DISTINCT FROM $3)`,
+     WHERE contact_id=$1 AND channel='linkedin' AND state='manual' AND ($2<>'linkedin' OR payload->>'routedOwner' IS DISTINCT FROM $3)`,
       [c.id, route.path, c.owner_id],
     );
     if (route.path === "none") continue;
@@ -106,10 +106,10 @@ export async function evaluate(db: PoolClient, dry: boolean) {
         [route.path, c.id, route.key].join(":"),
         c.company_id,
         c.id,
-        c.rep_id,
+        c.pgi_control === "handoff" ? null : c.rep_id,
         c.owner_id,
         route.path,
-        route.payload ?? {},
+        { ...route.payload, routedOwner: c.owner_id },
       ],
     );
   }
@@ -206,7 +206,12 @@ async function execute(db: PoolClient, j: any, request: typeof bfRequest, send: 
     if (!(await markStep(db, j.payload.member, "sent", j.owner_id, null))) throw Error("ownership_changed");
   } else {
     const decision = await decide(db, c);
-    if (decision.path !== j.channel || c.owner_id !== j.owner_id || c.rep_id !== j.rep_id) return "cancelled";
+    if (
+      decision.path !== j.channel ||
+      c.owner_id !== j.owner_id ||
+      (c.pgi_control === "handoff" ? null : c.rep_id) !== j.rep_id
+    )
+      return "cancelled";
     if (j.channel === "email") {
       if (decision.payload?.flow !== j.payload.flow) return "cancelled";
       const inserted = await db.query(

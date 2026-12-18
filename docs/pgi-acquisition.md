@@ -24,7 +24,8 @@ Use existing staff bearer authentication and BI silo. Under `/api/v1/bi/pgi-acqu
 | --- | --- |
 | GET /routes?offset=0 | Up to 500 contact decisions and reasons |
 | GET /queue | Staff work, review items, pending and failed jobs. Respect the assigned owner. LinkedIn items require manual action through the existing queue. |
-| POST /queue/:id/complete | Assigned or unclaimed manual work only. Closing a review cannot qualify evidence. |
+| POST /queue/:id/claim | Claim a task before acting. Only proceed on 204. LinkedIn claims recheck consent, ownership and live switches. |
+| POST /queue/:id/complete | Assigned manual work only. Closing a review cannot qualify evidence. |
 | GET /contacts/:id/evidence | Staff provenance, verification, attribution and timestamps |
 | POST /preview | Admin or owner, read-only sample of the next batch |
 | POST /backfill | Admin or owner, reconcile up to 1,000 historical activities and sync eligible register entries. Repeat safely. |
