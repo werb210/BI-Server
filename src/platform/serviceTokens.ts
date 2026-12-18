@@ -120,8 +120,7 @@ export function verifyServiceToken(token: string): TokenClaims | null {
     return null;
   }
   const claims = verifyBiToken(token, secret);
-  // PGI integration JWTs are valid only on the versioned, scope-checking ingress.
-  if (!claims || !isServiceClaims(claims) || String(claims.scope).startsWith("bi:pgi:")) return null;
+  if (!claims || !isServiceClaims(claims)) return null;
   return claims;
 }
 

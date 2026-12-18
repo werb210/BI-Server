@@ -229,7 +229,7 @@ export async function addFieldContact(db: Q, rep: Rep, c: CleanContact, source: 
 
   let emailed = false;
   const wanted = source === "qr" || opts.sendInfo === true; // BI_SERVER_REP_STAGES_v1
-  if (wanted && c.email && !alreadyEmailed && !pgiMarketingHeld() && !(await repSuppressed(db,id))) { // BI_SERVER_PGI_MARKETING_HOLD_v1
+  if (wanted && c.email && !alreadyEmailed && !pgiMarketingHeld()) { // BI_SERVER_PGI_MARKETING_HOLD_v1
     const m = followUpEmail(c, rep, token, source);
     try {
       await deps.sendEmail({ to: c.email, ...m });
@@ -262,7 +262,7 @@ export async function sendInfoNow(db: Q, rep: Rep, fieldContactId: string, deps:
   if (!row) return "failed";
   if (row.email_sent_at) return "already";
   if (!row.email) return "no_email";
-  if (pgiMarketingHeld() || await repSuppressed(db,fieldContactId)) return "held";
+  if (pgiMarketingHeld()) return "held";
   const c: CleanContact = { full_name: row.full_name, company_name: row.company_name, title: row.title, email: row.email, phone_e164: row.phone_e164, notes: row.notes, audience: audienceOf(row.audience) };
   try {
     await deps.sendEmail({ to: row.email, ...followUpEmail(c, rep, row.track_token, row.source) });
@@ -297,13 +297,7 @@ export async function runFollowUpSmsTick(db: Q, sendSms: (to: string, body: stri
   const due = await db.query(
     `UPDATE bi_field_contacts fc SET sms_sent_at = $1
        FROM bi_field_reps r
-      WHERE r.id = fc.rep_id AND r.active AND (NOT r.agreement_required OR r.agreement_signed_at IS NOT NULL)
-        AND fc.pgi_control='rep' AND fc.rep_stage IS DISTINCT FROM 'not_interested'
-        AND NOT EXISTS (SELECT FROM bi_sms_opt_outs WHERE phone_e164=fc.phone_e164)
-        AND NOT EXISTS (SELECT FROM bi_suppressions s WHERE (s.contact_id=fc.contact_id OR s.phone_e164=fc.phone_e164)
-          AND (s.channel IN ('all','sms') OR s.reason ~* 'unsubscribe|opt_out'))
-        AND NOT EXISTS (SELECT FROM bi_engagement e WHERE e.contact_id=fc.contact_id
-         AND coalesce(e.replied_at,e.booked_at,e.lost_at,e.met_at) IS NOT NULL)
+      WHERE r.id = fc.rep_id
         AND fc.id IN (SELECT id FROM bi_field_contacts
                        WHERE sms_sent_at IS NULL AND sms_due_at IS NOT NULL AND sms_due_at <= $1 AND email_opened_at IS NULL AND phone_e164 IS NOT NULL
                        ORDER BY sms_due_at ASC LIMIT 25 FOR UPDATE SKIP LOCKED)
@@ -324,24 +318,3 @@ export async function runFollowUpSmsTick(db: Q, sendSms: (to: string, body: stri
 
 /** A stable short reference for logs (never the token itself). */
 export const tokenRef = (token: string) => createHash("sha256").update(token).digest("hex").slice(0, 8);
-
-/** Only the original firm owner can delegate. No agreement or historical credit changes. */
-export async function controlOutreach(db:Q,repId:string,fieldId:string,mode:"rep"|"enroll"|"handoff"){
- const result=await db.query(`WITH changed AS (
-   UPDATE bi_field_contacts f SET pgi_control=$3,updated_at=now()
-   FROM bi_pgi_owners o WHERE f.id=$1 AND f.rep_id=$2 AND f.id=o.field_id
-   RETURNING f.id,f.contact_id,o.company_id,f.rep_id
- ) INSERT INTO bi_pgi_evidence(company_id,contact_id,rep_id,source,channel,account,external_id,
- kind,occurred_at,verified,qualifying,audit)
- SELECT company_id,contact_id,rep_id,'rep_control','field',rep_id::text,gen_random_uuid()::text,
- $3,now(),true,false,jsonb_build_object('field_id',id) FROM changed RETURNING id`,[fieldId,repId,mode]);
- return !!result.rows.length;
-}
-
-async function repSuppressed(db: Q,id: string) {
-  const result=await db.query(`SELECT 1 FROM bi_field_contacts f LEFT JOIN bi_contacts c ON c.id=f.contact_id
-    WHERE f.id=$1 AND (c.outreach_excluded OR f.rep_stage='not_interested' OR EXISTS (
-      SELECT FROM bi_suppressions s WHERE (s.contact_id=f.contact_id OR lower(s.email)=lower(f.email)
-      OR lower(s.identifier)=lower(f.email)) AND s.channel IN ('all','email')))`,[id]);
-  return result.rows.length>0;
-}

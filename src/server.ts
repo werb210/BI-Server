@@ -32,9 +32,6 @@ import biOutreachCrmRoutes from "./routes/biOutreachCrmRoutes";
 import biListImportRoutes from "./routes/biListImportRoutes"; // BI_SERVER_LIST_IMPORT_v1
 import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
-import { acquisitionService, acquisitionStaff } from "./routes/biPgiAcquisition";
-import { startAcquisition } from "./workers/pgiAcquisition";
-import { startBfPgiEvents } from "./workers/bfPgiEvents";
 import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
 import { kbPublicRouter, kbStaffRouter, startKbBatchJob } from "./routes/biKbRoutes"; // BI_SERVER_PGI_KB_v1
 import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
@@ -280,7 +277,6 @@ app.use("/api/v1", biCors, biInternalBuildRoutes);
 app.use("/api/v1/bi", biCors, biInternalBuildRoutes);
 // BI_SERVER_v789 [31] - BF-Server service-only router (requireBfServiceToken inside).
 // Above every staff requireAuth mount on /api/v1/bi so service tokens reach it.
-app.use("/api/v1/bi/internal/pgi/v1", biCors, express.json(), acquisitionService);
 app.use("/api/v1/bi/internal", biCors, biInternalServiceRoutes);
 
 app.use("/api/v1", biCors, chatRoutes);
@@ -376,7 +372,6 @@ app.use("/api/v1/bi", requireAuth, biContactMergeRoutes); // BI_SERVER_v789 [90]
 app.use("/api/v1/bi", requireAuth, biContactAnalyticsRoutes); // BI_SERVER_CONTACT_ANALYTICS_v271
 app.use("/api/v1/bi", requireAuth, biEngagementRoutes); // BI_SERVER_ENGAGEMENT_v1 - PGI outreach tracking
 app.use("/api/v1/bi", requireAuth, kbStaffRouter); // BI_SERVER_PGI_KB_v1 - review and publish answers
-app.use("/api/v1/bi/pgi-acquisition/v1", requireAuth, acquisitionStaff);
 app.use("/api/v1/bi", requireAuth, pgiRegisterStaffRouter); // BI_SERVER_PGI_REGISTER_v1 - register of firms we introduced
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInEventRegistrations); // BI_SERVER_MARKETING_EVENTS_LINKEDIN_v1 - service JWT, before staff auth
 app.use("/api/v1/bi", biCors, express.json(), biLinkedInServiceRouter); // BI_SERVER_LINKEDIN_CONNECT_v1 - service JWT, before staff auth
@@ -721,8 +716,6 @@ async function bootstrapInner() {
       ["companyFromEmail", startCompanyFromEmailJob], // BI_SERVER_COMPANY_FROM_EMAIL_v1
       ["fieldFollowUp",    startFieldFollowUpJob], // BI_SERVER_FIELD_REPS_v1 - the 72-hour follow-up text
       ["kbBatch",          startKbBatchJob], // BI_SERVER_PGI_KB_v1 - new questions to PGI America every 20 minutes
-      ["pgiAcquisition", startAcquisition],
-      ["bfPgiEvents", startBfPgiEvents],
       ["registerWeekly",   startRegisterWeeklyJob], // BI_SERVER_REGISTER_WEEKLY_v1 - Friday registration email to PGI America
     ] as const) {
       try { fn(); } catch (e) {

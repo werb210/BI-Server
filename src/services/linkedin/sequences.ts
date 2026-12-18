@@ -3,7 +3,6 @@
 // together: each person in it is worked by one of them only, so nobody gets an invitation from both. Every action in the
 // session screen comes with a link that opens the page to do it on; nothing is sent to LinkedIn by the server.
 // Limits per person: 40 actions a day, 20 invitations a day and ~100 a week; Monday to Friday 9 am to 4 pm.
-import { graphApproved } from "../acquisition/policy";
 import { isSendableAt, type SendWindow } from "../sequenceSchedule";
 import { COMPANY_SQL, NAME_SQL, NOTE_MAX, WEEKLY_INVITE_LIMIT, fillWording, normalizeLinkedInUrl, openUrlFor, searchableCompany, setLinkedInStatus } from "./connectQueue";
 import { advance, cleanGraph, defaultGraph, graphFromSteps, isAction, nextOf, nodeForStep, replyTarget, type Graph } from "./sequenceGraph";
@@ -38,7 +37,7 @@ export const graphOf = (s: { graph?: any; steps?: any; invite_step?: any }): Gra
   s.graph && s.graph.nodes ? (s.graph as Graph) : graphFromSteps(s.steps ?? [], Number(s.invite_step ?? 0));
 const teamOf = (s: { team?: any }): { id: string; name: string | null }[] => (Array.isArray(s.team) ? s.team : []).filter((t: any) => t?.id).map((t: any) => ({ id: String(t.id), name: t.name ?? null }));
 /** A sequence is worked by its team; with no team yet, by whoever made it (and anyone, for the earliest ones). */
-export const mine = (s: any, me: Me) => { const t = teamOf(s); return t.length ? t.some((x) => x.id === me.id) : !s.created_by || s.created_by === me.id; };
+const mine = (s: any, me: Me) => { const t = teamOf(s); return t.length ? t.some((x) => x.id === me.id) : !s.created_by || s.created_by === me.id; };
 
 /** Sales Navigator search links compared without the page number and session id. */
 export function searchKey(raw: unknown): string | null {
@@ -91,7 +90,7 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
       `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source, assigned_to, assigned_name)
        SELECT $1::uuid, k.contact_id, 0, $3, now(), 'connections', $5, $6
          FROM bi_li_connections k JOIN bi_contacts c ON c.id = k.contact_id
-        WHERE k.user_id = $5 ${pick} AND coalesce(c.outreach_excluded, false) = false AND bi_pgi_blocked(c.id,'linkedin') IS NULL
+        WHERE k.user_id = $5 ${pick} AND coalesce(c.outreach_excluded, false) = false
           AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x JOIN bi_li_sequences xs ON xs.id = x.sequence_id
                            WHERE x.contact_id = c.id AND x.status = 'active' AND xs.status <> 'archived')
         ORDER BY k.connected_on DESC NULLS LAST
@@ -107,7 +106,7 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
     `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source)
      SELECT $1::uuid, c.id, 0, $3, now(), $4
        FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id
-      WHERE ${who} AND coalesce(c.outreach_excluded, false) = false AND bi_pgi_blocked(c.id,'linkedin') IS NULL AND ${NAME_SQL} IS NOT NULL AND ${PERSON_SQL}
+      WHERE ${who} AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL AND ${PERSON_SQL}
         AND (c.linkedin_status IS NULL OR c.linkedin_status = 'connected')
         AND NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id) -- someone's own connection: their connections sequence
         AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x JOIN bi_li_sequences xs ON xs.id = x.sequence_id
@@ -153,14 +152,14 @@ export async function myCounts(db: Db, me: Me) {
 
 /** Moves everyone in these sequences through waits and if/then checks. An invitation to someone already invited or
  *  connected is passed over. */
-export async function advanceAll(db: Db, seqs: any[], me: Me, now: Date): Promise<void> {
+async function advanceAll(db: Db, seqs: any[], me: Me, now: Date): Promise<void> {
   if (!seqs.length) return;
   const byId = new Map(seqs.map((s) => [s.id, s]));
   const { rows } = await db.query(
     `SELECT e.id::text, e.sequence_id::text, e.node_id, e.node_at, e.step, e.last_done_at, e.created_at, e.replied_at,
             c.linkedin_status, c.linkedin_status_at, coalesce(btrim(c.email), '') <> '' AS has_email
        FROM bi_li_enrollments e JOIN bi_contacts c ON c.id = e.contact_id
-      WHERE e.status = 'active' AND bi_pgi_blocked(c.id,'linkedin',e.id) IS NULL AND e.sequence_id = ANY($1::uuid[]) AND (e.assigned_to IS NULL OR e.assigned_to = $2)
+      WHERE e.status = 'active' AND e.sequence_id = ANY($1::uuid[]) AND (e.assigned_to IS NULL OR e.assigned_to = $2)
       LIMIT 5000`, [seqs.map((s) => s.id), me.id]);
   for (const e of rows) {
     const s = byId.get(e.sequence_id); const g: Graph = s.g;
@@ -212,8 +211,8 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
        JOIN bi_li_sequences s ON s.id = e.sequence_id AND s.status = 'active'
        JOIN bi_contacts c ON c.id = e.contact_id
        LEFT JOIN bi_companies co ON co.id = c.company_id
-      WHERE e.status = 'active' AND bi_pgi_blocked(c.id,'linkedin',e.id) IS NULL AND e.sequence_id = ANY($1::uuid[]) AND (e.assigned_to IS NULL OR e.assigned_to = $2)
-        AND coalesce(c.outreach_excluded, false) = false AND bi_pgi_blocked(c.id,'linkedin') IS NULL AND ${PERSON_SQL}
+      WHERE e.status = 'active' AND e.sequence_id = ANY($1::uuid[]) AND (e.assigned_to IS NULL OR e.assigned_to = $2)
+        AND coalesce(c.outreach_excluded, false) = false AND ${PERSON_SQL}
       ORDER BY (e.assigned_to IS NULL), rank, e.created_at
       LIMIT 400`, [seqs.map((s) => s.id), me.id]);
   const due = rows.map((r) => ({ r, n: byId.get(r.sequence_id)!.g.nodes[r.node_id] }))
@@ -226,7 +225,6 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   for (const x of (await db.query(`SELECT sequence_id::text AS s, count(*)::int AS n FROM bi_li_actions WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY sequence_id`, [me.id])).rows) perSeq.set(x.s, Number(x.n));
   for (const { r, n } of due) {
     if (items.length >= take) break;
-    if (n!.kind === "email" && process.env.PGI_ACQUISITION_ENABLED === "true" && graphApproved(r.sequence_id,byId.get(r.sequence_id)?.graph)) continue;
     if (n!.kind === "invite" && invites >= inviteRoom) continue;
     const cap = byId.get(r.sequence_id)?.invites_per_day;
     if (n!.kind === "invite" && cap != null && (perSeq.get(r.sequence_id) ?? 0) >= Number(cap)) continue;
@@ -236,8 +234,7 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
     }
     if (n!.kind === "invite") { invites++; perSeq.set(r.sequence_id, (perSeq.get(r.sequence_id) ?? 0) + 1); }
     const fill = (t: string) => fillWording(String(t ?? "").replace(/\{\{(\w+)\}\}/g, "{$1}"), { first_name: r.first_name, name: r.name, company: searchableCompany(r.company, r.email), my_name: me.name });
-    const text = n!.kind === "task" && /\b(call(?:ing|back)?|phone|dial|ring|voicemail)\b|tel:/i.test(n!.text ?? "")
-      ? "Review consent and offer the booking link digitally." : fill(n!.text ?? ""), subject = fill(n!.subject ?? "");
+    const text = fill(n!.text ?? ""), subject = fill(n!.subject ?? "");
     items.push({
       enrollment_id: r.enrollment_id, contact_id: r.contact_id, sequence_id: r.sequence_id, sequence: r.sequence,
       node_id: r.node_id, kind: n!.kind, name: r.name, company_name: r.company ?? null, job_title: r.title ?? null, email: r.email ?? null,
@@ -254,15 +251,12 @@ const order = (k: string) => ({ message: 0, email: 1, inmail: 2, task: 3, visit:
 export async function markStep(db: Db, enrollmentId: string, outcome: Outcome, whoOrMe: string | Me | null, linkedinUrl: string | null) {
   const me: Me = typeof whoOrMe === "object" && whoOrMe ? whoOrMe : { id: (whoOrMe as string) ?? null, name: null };
   const e = (await db.query(
-    `SELECT e.id::text, e.step, e.status, e.node_id,
-            bi_pgi_blocked(e.contact_id,CASE WHEN s.graph->'nodes'->e.node_id->>'kind'='email' THEN 'email' ELSE 'linkedin' END,e.id) blocked,
-            e.contact_id::text, s.id::text AS sequence_id, s.team, s.created_by, s.graph, s.steps, s.invite_step
-       FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id = $1::uuid AND e.assigned_to=$2 AND $2::text IS NOT NULL`, [enrollmentId,me.id])).rows[0];
-  if (!e || !mine(e,me)) return null;
+    `SELECT e.id::text, e.step, e.status, e.node_id, e.contact_id::text, s.id::text AS sequence_id, s.graph, s.steps, s.invite_step
+       FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id = $1::uuid`, [enrollmentId])).rows[0];
+  if (!e) return null;
   const g = graphOf(e);
   const node = e.node_id ?? nodeForStep(e.steps, Number(e.invite_step ?? 0), Number(e.step ?? 0));
   const kind = g.nodes[node]?.kind ?? "message";
-  if (outcome === "sent" && (e.status!=="active" || e.blocked)) return null;
   await db.query(`INSERT INTO bi_li_actions (enrollment_id, sequence_id, contact_id, step, kind, outcome, done_by, node_id) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8)`,
     [e.id, e.sequence_id, e.contact_id, Number(e.step ?? 0), kind, outcome, me.id, node]);
   if (outcome === "sent") {
@@ -282,17 +276,17 @@ export async function markStep(db: Db, enrollmentId: string, outcome: Outcome, w
 }
 
 /** They replied: the nearest "If they replied" ahead takes Yes; with none ahead, the sequence ends for them. */
-export async function markReplied(db: Db, enrollmentId: string, me: Me, substantive = false) {
-  const e = (await db.query(`SELECT e.id::text, e.node_id, e.step, e.contact_id::text, e.sequence_id::text, s.team,s.created_by,s.graph, s.steps, s.invite_step
-                               FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id = $1::uuid AND e.assigned_to=$2 AND $2::text IS NOT NULL`, [enrollmentId,me.id])).rows[0];
-  if (!e || !mine(e,me)) return null;
+export async function markReplied(db: Db, enrollmentId: string, me: Me) {
+  const e = (await db.query(`SELECT e.id::text, e.node_id, e.step, e.contact_id::text, e.sequence_id::text, s.graph, s.steps, s.invite_step
+                               FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id WHERE e.id = $1::uuid`, [enrollmentId])).rows[0];
+  if (!e) return null;
   const g = graphOf(e);
   const node = e.node_id ?? nodeForStep(e.steps, Number(e.invite_step ?? 0), Number(e.step ?? 0));
   const target = replyTarget(g, node);
   await db.query(`UPDATE bi_li_enrollments SET replied_at = coalesce(replied_at, now()), node_id = coalesce($2, node_id), node_at = now(),
-                         status = 'replied', updated_at = now() WHERE id = $1::uuid`, [e.id, target]);
-  await db.query(`INSERT INTO bi_li_actions (enrollment_id, sequence_id, contact_id, step, kind, outcome, done_by, node_id,substantive) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'reply', 'replied', $5, $6,$7)`,
-    [e.id, e.sequence_id, e.contact_id, Number(e.step ?? 0), me.id, node,substantive]);
+                         status = CASE WHEN $2::text IS NULL THEN 'replied' ELSE status END, updated_at = now() WHERE id = $1::uuid`, [e.id, target]);
+  await db.query(`INSERT INTO bi_li_actions (enrollment_id, sequence_id, contact_id, step, kind, outcome, done_by, node_id) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'reply', 'replied', $5, $6)`,
+    [e.id, e.sequence_id, e.contact_id, Number(e.step ?? 0), me.id, node]);
   return { ok: true };
 }
 
@@ -320,7 +314,7 @@ export async function pendingAccepts(db: Db, me?: Me) {
 }
 export async function markAccepted(db: Db, enrollmentId: string, whoOrMe: string | Me | null) {
   const me: Me = typeof whoOrMe === "object" && whoOrMe ? whoOrMe : { id: (whoOrMe as string) ?? null, name: null };
-  const e = (await db.query(`SELECT id::text, contact_id::text, sequence_id::text, step, node_id FROM bi_li_enrollments WHERE id = $1::uuid AND assigned_to=$2 AND status='active'`, [enrollmentId,me.id])).rows[0];
+  const e = (await db.query(`SELECT id::text, contact_id::text, sequence_id::text, step, node_id FROM bi_li_enrollments WHERE id = $1::uuid`, [enrollmentId])).rows[0];
   if (!e) return null;
   await setLinkedInStatus(db, e.contact_id, "connected", me.id, null, null);
   // "If accepted" now takes Yes, and a wait after it (e.g. 2 hours) counts from now.

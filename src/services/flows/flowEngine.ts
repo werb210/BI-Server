@@ -3,7 +3,7 @@
 // Everyone gets "e1". After that the person's own behaviour picks the next email:
 //   never opened            -> n2, n3, n4, one a week, then rested
 //   opened (no click)       -> o1 two business days after the open, then o2 a week later, then rested
-//   clicked a link          -> c1 straight away (in sending hours) and a digital follow-up task for the owner, then done
+//   clicked a link          -> c1 straight away (in sending hours) and a call task for the owner, then done
 // A person only moves up (none -> opened -> clicked), never back.
 import { nextSendableAt, type SendWindow } from "../sequenceSchedule";
 
@@ -89,7 +89,7 @@ export function isRobotClick(click: Click, lastSentAt: Date | null, nearby: Clic
 }
 export const isUnsubscribeUrl = (url: string): boolean => /unsubscribe|asm\/|\/wf\/unsubscribe|preferences/i.test(url);
 
-/** A real click sends the "let's talk" email and offers a booking link. */
+/** A real click sends the "let's talk" email and asks for a call. */
 export function onClick(m: MemberState, click: Click, nearby: Click[] = []): { track: Track; next: Next } | null {
   if (m.track === "clicked" || m.sentKeys.length === 0) return null;
   if (isUnsubscribeUrl(click.url) || isRobotClick(click, m.lastSentAt, nearby, m.track !== "none")) return null;

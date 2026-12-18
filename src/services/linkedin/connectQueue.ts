@@ -93,7 +93,7 @@ export async function dailyQueue(db: Db, opts: { userKey: string | null; noEmail
     [opts.userKey])).rows[0]?.n ?? 0);
   const take = Math.max(0, Math.min(daily - today, WEEKLY_INVITE_LIMIT - week));
   // BI_SERVER_LI_SEQUENCE_BUILDER_v1 - people only: a "contact" named after its firm is left out.
-  const where = `bi_pgi_blocked(c.id,'linkedin') IS NULL AND c.linkedin_status IS NULL AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL
+  const where = `c.linkedin_status IS NULL AND coalesce(c.outreach_excluded, false) = false AND ${NAME_SQL} IS NOT NULL
                  AND lower(btrim(${NAME_SQL})) NOT IN (lower(btrim(coalesce(co.operating_name, ''))), lower(btrim(coalesce(co.legal_name, ''))), lower(btrim(coalesce(c.organization_name, ''))))
                  AND ($1::boolean = false OR coalesce(btrim(c.email), '') = '')`;
   const remaining = Number((await db.query(`SELECT count(*)::int AS n FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id WHERE ${where}`, [opts.noEmail === true])).rows[0]?.n ?? 0);
@@ -126,15 +126,13 @@ export async function setLinkedInStatus(db: Db, id: string, status: (typeof STAT
     `UPDATE bi_contacts SET linkedin_status = $2, linkedin_status_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END,
             linkedin_status_by = CASE WHEN $2::text IS NULL THEN NULL ELSE $3 END, linkedin_url = coalesce($4, linkedin_url), updated_at = now()
       WHERE id = $1::uuid
-        AND (linkedin_status_by IS NULL OR linkedin_status_by=$3)
-        AND NOT EXISTS(SELECT FROM bi_li_connections k WHERE k.contact_id=$1 AND k.user_id IS DISTINCT FROM $3)
-      RETURNING id::text AS id, bi_pgi_blocked(id,'linkedin') blocked, linkedin_status, linkedin_url, first_name, full_name, organization_name, email`,
+      RETURNING id::text AS id, linkedin_status, linkedin_url, first_name, full_name, organization_name, email`,
     [id, status, who, linkedinUrl],
   );
   const r = rows[0];
   if (!r) return null;
   let message: string | null = null;
-  if (status === "connected" && !r.blocked) {
+  if (status === "connected") {
     const w = await connectWording(db);
     message = fillWording(w.message, { first_name: r.first_name, name: r.full_name, company: searchableCompany(r.organization_name, r.email), my_name: myName });
   }
