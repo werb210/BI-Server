@@ -57,7 +57,7 @@ function lenderEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
       CODE_LINE, a(cta), sign, small(m.disclose)) },
     c1: { subject: "Happy to talk", body: p(hi,
-      "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
+      "Thanks for taking a look. If a short call would help, pick a time below or reply by email.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, small(m.disclose)) },
   };
 }
@@ -87,7 +87,7 @@ function brokerEmails(m: Mkt): Record<FlowKey, FlowEmail> {
       `${WHAT} It does not prevent default, insolvency or lender enforcement, and it does not protect all of an owner's assets.`,
       CODE_LINE, a(cta), sign, small(m.disclose)) },
     c1: { subject: "Happy to talk", body: p(hi,
-      "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
+      "Thanks for taking a look. If a short call would help, pick a time below or reply by email.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, small(m.disclose)) },
   };
 }
@@ -128,7 +128,7 @@ export function usLenderEmails(): Record<FlowKey, FlowEmail> {
       "The lender may be named as an additional insured and can open a claim through a demand notice.",
       a(cta), sign, usSmall) },
     c1: { subject: "Happy to talk", body: p(hi,
-      "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
+      "Thanks for taking a look. If a short call would help, pick a time below or reply by email.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, usSmall) },
   };
 }
@@ -157,7 +157,7 @@ export function usBrokerEmails(): Record<FlowKey, FlowEmail> {
       `${US_WHAT} ${US_NOT}`,
       a(cta), sign, usSmall) },
     c1: { subject: "Happy to talk", body: p(hi,
-      "Thanks for taking a look. If a short call would help, pick a time below or reply with a good number.",
+      "Thanks for taking a look. If a short call would help, pick a time below or reply by email.",
       a("Pick a time that suits you", "{{booking_link}}"), sign, usSmall) },
   };
 }

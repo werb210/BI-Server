@@ -1,8 +1,10 @@
 // BI_SERVER_EMAIL_FLOWS_v1 - runs the email flows (services/flows/flowEngine.ts has the rules).
-// Every minute: read new opens and clicks, ask for a call on a real click, start today's new people, send what is due.
+// Every minute: read new opens and clicks, prompt digital follow-up on a real click, start today's new people, send what is due.
 // Both deployment slots run this worker, so a tick only works while it holds a database advisory lock.
 import type { Pool, PoolClient } from "pg";
 import { pool as defaultPool } from "../db";
+import { campaignLink,safePage } from "../services/acquisition/events";
+import { live,managedAllowed } from "../services/acquisition/policy";
 import { greetingName } from "../services/personName";
 import { logger } from "../platform/logger";
 import { isSendableAt } from "../services/sequenceSchedule";
@@ -70,7 +72,9 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
     try { res = await deps.replies(b.mailbox, since); }
     catch (err) { logger.warn({ mailbox: b.mailbox, err: (err as Error)?.message }, "flow.worker.replies_failed"); continue; }
     out.mailboxes[b.mailbox] = res.connected;
+    if (!res.connected) continue;
     for (const rep of res.replies) {
+      if (rep.mailbox && rep.mailbox.toLowerCase() !== b.mailbox) continue;
       if (rep.auto_reply) await addReferrals(db, rep);
       // An out-of-office reply is not an answer: the person is only away, so their emails carry on. A real reply, or an
       // automatic one saying they have left, stops them.
@@ -86,6 +90,7 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
       );
       for (const row of r.rows) {
         out.stopped += 1;
+        if (rep.auto_reply) continue;
         // BI_SERVER_ENGAGEMENT_v1 - the reply goes on the follow-up queue with what kind of reply it is.
         const kind = await recordReply(db as any, { contactId: row.contact_id, at: new Date(rep.at), subject: rep.subject ?? null, body: rep.snippet ?? null, mailbox: b.mailbox })
           .catch((err: unknown) => { logger.warn({ err: (err as Error)?.message }, "flow.worker.engagement_reply_failed"); return null; });
@@ -170,7 +175,7 @@ export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
     added += ins.rowCount ?? 0;
   }
   // BI_SERVER_AUTO_REPLY_PHONE_ONLY_v1 (Todd 2026-12-17) - a colleague named with only a phone number ("please contact
-  // Lina Roberge 514-286-4555") becomes a contact to call: no email, so no flow emails, but on the company with the phone.
+  // Lina Roberge 514-286-4555") is saved for digital research: no email, so no flow emails, but on the company with the phone.
   for (const ref of (rep.phone_only ?? []).slice(0, 3)) {
     const name = String(ref.name ?? "").trim();
     const phone = referralPhone(ref.phone);
@@ -185,7 +190,7 @@ export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
       `INSERT INTO bi_contacts (full_name, first_name, last_name, phone_e164, company_id, tags, country, notes, source_first, outreach_status, outreach_updated_at)
        VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, 'auto-reply referral', 'cold', now()) RETURNING id`,
       [name, parts[0] ?? null, parts.slice(1).join(" ") || null, phone, orig.company_id, tags, orig.country,
-        `Named in ${orig.full_name ?? rep.from}'s automatic reply with a phone number only (${ref.phone}). Call to introduce PGI.`]);
+        `Named in ${orig.full_name ?? rep.from}'s automatic reply with a phone number only (${ref.phone}). Review permitted digital channels.`]);
     added += ins.rowCount ?? 0;
   }
   if (rep.left && orig.excluded && !added) return 0; // already noted on an earlier pass
@@ -221,6 +226,8 @@ export async function ingestEvents(db: Db): Promise<{ opened: number; clicked: n
        FROM bi_marketing_send_events ev
        JOIN bi_flow_members m ON m.contact_id::text = ev.contact_id AND ev.job_id LIKE 'flow:' || m.flow_id::text || ':%'
       WHERE ev.event_type IN ('open', 'click') AND ev.created_at > m.events_seen_at
+        AND lower(btrim(ev.email))=lower(btrim(m.email))
+        AND split_part(ev.job_id,':',3)=ANY(m.sent_keys)
         AND m.track <> 'clicked'
         AND (m.status = 'active' OR (m.status = 'done' AND m.last_sent_at > now() - interval '${LISTEN_DAYS} days'))
       ORDER BY ev.created_at
@@ -244,8 +251,9 @@ export async function ingestEvents(db: Db): Promise<{ opened: number; clicked: n
     state.set(row.id, m);
     const at = new Date(row.ev_at);
     const cur = { track: m.track, sentKeys: m.sent_keys, lastSentAt: m.last_sent_at };
+    const url = urlOf(row.detail);
     const change = row.event_type === "click"
-      ? onClick(cur, { at, url: urlOf(row.detail) }, clicksBy.get(row.id) ?? [])
+      ? (/^https?:\/\//i.test(url) ? onClick(cur, { at, url }, clicksBy.get(row.id) ?? []) : null)
       : onOpen(cur, at);
     if (!change) {
       await db.query(`UPDATE bi_flow_members SET events_seen_at = GREATEST(events_seen_at, $2) WHERE id = $1`, [m.id, at]);
@@ -257,7 +265,7 @@ export async function ingestEvents(db: Db): Promise<{ opened: number; clicked: n
           SET track = $2, events_seen_at = GREATEST(events_seen_at, $3), updated_at = now(),
               opened_at = COALESCE(opened_at, $3), clicked_at = CASE WHEN $4 THEN COALESCE(clicked_at, $3) ELSE clicked_at END,
               next_key = COALESCE($5, next_key), next_at = COALESCE($6, next_at), status = CASE WHEN $5::text IS NULL THEN status ELSE 'active' END
-        WHERE id = $1`,
+        WHERE id = $1 AND status IN ('active','done')`,
       [m.id, change.track, at, isClick, change.next?.key ?? null, change.next?.at ?? null],
     );
     m.track = change.track;
@@ -266,12 +274,12 @@ export async function ingestEvents(db: Db): Promise<{ opened: number; clicked: n
   return { opened, clicked };
 }
 
-/** One call task per person who really clicked, for the flow's owner. */
-export async function createCallTasks(db: Db, deps: FlowDeps): Promise<number> {
+/** One digital follow-up per person who really clicked, for the flow's owner. */
+export async function createDigitalTasks(db: Db, deps: FlowDeps): Promise<number> {
   const r = await db.query(
     `UPDATE bi_flow_members m SET task_created_at = now()
        FROM bi_flows f, bi_contacts c
-      WHERE m.flow_id = f.id AND c.id = m.contact_id AND m.track = 'clicked' AND m.task_created_at IS NULL AND m.failures < ${MAX_FAILURES}
+      WHERE m.flow_id = f.id AND c.id = m.contact_id AND m.track = 'clicked' AND bi_pgi_blocked(m.contact_id,'email',m.id) IS NULL AND m.task_created_at IS NULL AND m.failures < ${MAX_FAILURES}
       RETURNING m.id, m.contact_id, f.name AS flow_name, f.owner_user_id, c.full_name, c.organization_name, c.email, c.phone_e164`,
   );
   let made = 0;
@@ -280,13 +288,13 @@ export async function createCallTasks(db: Db, deps: FlowDeps): Promise<number> {
     await db.query(
       `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
        VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', 'clicked', $2, $3::jsonb)`,
-      [row.contact_id, `Clicked a link in the "${row.flow_name}" emails. Call them.`, JSON.stringify({ flow_member_id: row.id })],
+      [row.contact_id, `Clicked a link in the "${row.flow_name}" emails. Review digital follow-up.`, JSON.stringify({ flow_member_id: row.id })],
     ).catch((err: unknown) => logger.warn({ err: (err as Error)?.message, memberId: row.id }, "flow.worker.click_activity_failed"));
-    if (!row.owner_user_id) { logger.warn({ memberId: row.id }, "flow.worker.no_owner_for_call_task"); continue; }
-    const res = await deps.task(String(row.owner_user_id), `Call ${who || "a contact"} - clicked the ${row.flow_name} email`,
-      `They clicked a link in the "${row.flow_name}" emails and have been sent the booking link.${row.phone_e164 ? ` Phone: ${row.phone_e164}.` : ""} Open the contact in Insurance > CRM.`);
+    if (!row.owner_user_id) { logger.warn({ memberId: row.id }, "flow.worker.no_owner_for_digital_task"); continue; }
+    const res = await deps.task(String(row.owner_user_id), `Review digital follow-up for ${who || "a contact"} - clicked the ${row.flow_name} email`,
+      `They clicked a link in the "${row.flow_name}" emails. Check the CRM before sharing an approved booking link by email. Open the contact in Insurance > CRM.`);
     if (res.ok) { made += 1; continue; }
-    logger.warn({ memberId: row.id, error: res.error }, "flow.worker.call_task_failed");
+    logger.warn({ memberId: row.id, error: res.error }, "flow.worker.digital_task_failed");
     await db.query(`UPDATE bi_flow_members SET task_created_at = NULL, failures = failures + 1 WHERE id = $1`, [row.id]);
   }
   return made;
@@ -332,14 +340,14 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
   if (!isSendableAt(now, FLOW_WINDOW)) return out;
   const due = await db.query(
     `SELECT m.id, m.flow_id, m.contact_id, m.email, m.track, m.next_key, m.failures, m.round,
-            f.name AS flow_name, f.emails, f.from_name, f.reply_to, f.link_url, f.booking_url,
+            bi_pgi_blocked(m.contact_id,'email',m.id) AS blocked,m.pgi_managed,f.name AS flow_name, f.emails, f.from_name, f.reply_to, f.link_url, f.booking_url,
             c.first_name, c.full_name, c.organization_name, c.email AS contact_email, c.secondary_email, c.tags AS contact_tags
        FROM bi_flow_members m
        JOIN bi_flows f ON f.id = m.flow_id AND f.status = 'active'
        LEFT JOIN bi_contacts c ON c.id = m.contact_id
-      WHERE m.status = 'active' AND m.next_key IS NOT NULL AND m.next_at <= $1
+      WHERE m.status = 'active' AND m.next_key IS NOT NULL AND m.next_at <= $1 AND (NOT m.pgi_managed OR $2)
       ORDER BY m.next_at LIMIT ${SENDS_PER_TICK}`,
-    [now],
+    [now,live()],
   );
   const stop = async (id: string, reason: string) => {
     out.stopped += 1;
@@ -350,9 +358,11 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
     // BI_SERVER_FLOW_SECOND_ADDRESS_v1 - the second round goes to the address it was started on.
     const round = Number(row.round ?? 1);
     const to = String((round >= 2 ? row.email : row.contact_email) ?? "").trim();
+    if (row.pgi_managed && !live()) continue;
+    if (row.pgi_managed && !(await managedAllowed(db,row,to))) {await stop(row.id,"policy_changed"); continue;}
     if (!to || !to.includes("@")) { await stop(row.id, "no_email"); continue; }
     // BI_SERVER_REP_STAGES_v1 - a rep took this person over: Boreal stops writing to them.
-    if (Array.isArray(row.contact_tags) && row.contact_tags.includes("rep_managed")) { await stop(row.id, "rep_managed"); continue; }
+    if (row.blocked) { await stop(row.id, row.blocked==="suppressed" ? "unsubscribed_or_bounced" : row.blocked); continue; }
     if (await suppressed(db, row.contact_id, to)) { await stop(row.id, "unsubscribed_or_bounced"); continue; }
     const content = isFlowKey(key) ? (row.emails ?? {})[key] : null;
     if (!content?.subject || !content?.body) { await stop(row.id, "no_email_wording"); continue; }
@@ -360,7 +370,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
     const merge = {
       first_name: greetingName(row.first_name, full, row.organization_name), // BI_SERVER_PERSON_NAMES_v1 - never "Hi Dir." or "Hi (general"
       full_name: full, name: full, company: String(row.organization_name ?? "").trim() || "your firm",
-      link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
+      link: await outreachLink(db,row), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)), // BI_SERVER_PGI_REGISTER_v1 - {{intake_link}}: the partner intake, made out to this person
     };
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
@@ -399,7 +409,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
       [row.contact_id],
     ).catch(() => undefined);
     out.sent += 1;
-    if (!next && endsFirstRoundUnopened(key as FlowKey, row.track as Track, round)) await startSecondRound(db, row, to, now);
+    if (!row.pgi_managed && !next && endsFirstRoundUnopened(key as FlowKey, row.track as Track, round)) await startSecondRound(db, row, to, now);
   }
   return out;
 }
@@ -491,7 +501,7 @@ export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ 
   const out = { catch_up_sent: 0, catch_up_failed: 0 };
   if (!isSendableAt(now, FLOW_WINDOW)) return out;
   const due = await db.query(
-    `SELECT m.id, m.flow_id, m.contact_id, m.email, m.round, f.name AS flow_name, f.emails->'x1' AS x1, f.from_name, f.reply_to,
+    `SELECT m.id, m.flow_id, m.contact_id, m.email, m.round, bi_pgi_blocked(m.contact_id,'email',m.id) AS blocked,m.pgi_managed,f.emails,f.name AS flow_name, f.emails->'x1' AS x1, f.from_name, f.reply_to,
             f.link_url, f.booking_url, c.first_name, c.full_name, c.organization_name, c.email AS contact_email, c.tags AS contact_tags
        FROM bi_flow_members m
        JOIN bi_flows f ON f.id = m.flow_id AND f.status = 'active' AND f.emails ? 'x1'
@@ -502,20 +512,22 @@ export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ 
       ORDER BY m.first_sent_at LIMIT ${CATCH_UP_PER_TICK}`,
   );
   for (const row of due.rows) {
+    if (row.pgi_managed && !live()) continue;
     const x1 = row.x1 ?? {};
     const claim = await db.query(`INSERT INTO bi_flow_catch_up_sends (member_id, flow_id) VALUES ($1, $2) ON CONFLICT (member_id) DO NOTHING RETURNING member_id`, [row.id, row.flow_id]);
     if (!claim.rowCount) continue;
     const done = (result: string, sent = false) => db.query(`UPDATE bi_flow_catch_up_sends SET result = $2, sent_at = CASE WHEN $3::boolean THEN now() ELSE sent_at END WHERE member_id = $1`, [row.id, result, sent]);
     const to = String((Number(row.round ?? 1) >= 2 ? row.email : row.contact_email) ?? row.email ?? "").trim();
+    if (row.pgi_managed && !(await managedAllowed(db,row,to))) {await done("policy_changed");continue;}
     if (!x1.subject || !x1.body) { await done("no_wording"); continue; }
     if (!to.includes("@")) { await done("no_email"); continue; }
-    if (Array.isArray(row.contact_tags) && row.contact_tags.includes("rep_managed")) { await done("rep_managed"); continue; } // BI_SERVER_REP_STAGES_v1
+    if (row.blocked) { await done(row.blocked); continue; } // BI_SERVER_REP_STAGES_v1
     if (await suppressed(db, row.contact_id, to)) { await done("unsubscribed_or_bounced"); continue; }
     const full = String(row.full_name ?? "").trim();
     const merge = {
       first_name: greetingName(row.first_name, full, row.organization_name), full_name: full, name: full,
       company: String(row.organization_name ?? "").trim() || "your firm",
-      link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
+      link: await outreachLink(db,row), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)),
     };
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
@@ -550,7 +562,7 @@ export async function runFlowTick(db: Db, deps: FlowDeps, now = new Date(), poll
   const replied = pollReplies ? (await stopRepliedMembers(db, deps, now)).stopped : 0;
   if (pollReplies) await restartAwayMembers(db, deps, now).catch((err) => logger.warn({ err: (err as Error)?.message }, "flow.worker.restart_away_failed"));
   const events = await ingestEvents(db);
-  const tasks = await createCallTasks(db, deps);
+  const tasks = await createDigitalTasks(db, deps);
   // BI_SERVER_FLOWS_AUTO_ADD_v1 - new people who match a running flow join it by themselves, every 15 minutes.
   const audienceDue = pollReplies && now.getTime() - lastAudienceAdd >= AUDIENCE_ADD_MS;
   const joined = audienceDue ? await addRunningAudiences(db) : 0;
@@ -609,4 +621,22 @@ export function withSignupToken(url: string, contactId: string): string {
     u.searchParams.set("t", intakeToken(contactId));
     return u.toString();
   } catch { return url; }
+}
+
+async function outreachLink(db:Db,row:any){
+ const link=String(row.link_url??"");
+ if(!row.pgi_managed)return withSignupToken(link,row.contact_id);
+ if(!link || link==="https://www.pgicover.com")return link;
+ if(!safePage(link))throw Error("unsafe_campaign_link");
+ return (await campaignLink(db,row.contact_id,row.flow_id,link)).url;
+}
+
+export async function deliverGraphEmail(c:any,subject:string,body:string,jobId:string,owner:string,deps=liveDeps){
+ const name=String(c.full_name??"").trim();
+ const values:Record<string,string>={first_name:name.split(/\s+/)[0],name,company:c.organization_name??"",my_name:c.sender_name??"Boreal Risk Management"};
+ const fill=(s:string)=>s.replace(/\{\{?(\w+)\}\}?/g,(_,key)=>values[key]??"");
+ const text=fill(body);
+ const html=withFooter(text.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\n/g,"<br>"),"Boreal Risk Management");
+ await deps.send({to:c.email,subject:fill(subject),html,text:htmlToText(html),fromName:"Boreal Risk Management",
+  customArgs:{job_id:jobId,contact_id:c.id,owner_id:owner}});
 }

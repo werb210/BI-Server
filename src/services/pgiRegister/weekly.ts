@@ -1,13 +1,14 @@
 // BI_SERVER_REGISTER_WEEKLY_v1 (Todd 2026-12-15) - every Friday morning (Alberta time) PGI America gets a dated email:
 // Boreal's section 5.1 registration statement, the firms registered in the last 7 days, and the full register as a
 // CSV file. Each send is recorded in bi_pgi_register_sends as Boreal's proof of registration "in writing".
+import { randomUUID, createHash } from "node:crypto";
 import { registerReport, type Db } from "./register";
 
 export const REGISTRATION_TEXT =
   "Boreal Risk Management (2630108 Alberta Ltd.) registers each firm listed below with PGI America Ltd. as a prospect under section 5.1 of the Marketing and Distribution Agreement between them dated December 2026, effective on the registered date shown for that firm.";
 
-const TZ = "America/Regina"; // Alberta winter time; never America/Edmonton in server code
-const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const TZ = "America/Edmonton";
+const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const day = (v: string | null | undefined) => (v ? new Date(v).toLocaleDateString("en-CA", { timeZone: TZ, year: "numeric", month: "short", day: "numeric" }) : "");
 const where = (r: any) => [r.city, r.region, r.country].filter(Boolean).join(", ");
 const contact = (r: any) => { const p = r.people?.[0]; return p?.name ? [p.name, p.title].filter(Boolean).join(", ") : ""; };
@@ -49,7 +50,14 @@ export type Mailer = (m: { to: string; subject: string; html: string; text: stri
 // the CSV, with the registration statement at the top of each sheet, frozen headings and filters.
 const BODY_ROWS = 100;
 const sortNewest = (a: any, b: any) => String(b.registered_at).localeCompare(String(a.registered_at)) || String(a.company).localeCompare(String(b.company));
-const site = (w: string | null | undefined) => { const v = String(w ?? "").trim(); return v ? (/^https?:\/\//i.test(v) ? v : `https://${v}`) : ""; };
+const site = (w: string | null | undefined) => {
+  const v = String(w ?? "").trim();
+  try {
+    const href = /^https?:\/\//i.test(v) ? v : `https://${v}`;
+    const url = new URL(href);
+    return !url.username && !url.password && !/["<>\s]/.test(href) ? href : "";
+  } catch { return ""; }
+};
 
 /** How many firms were registered for each reason, most first. */
 export function reasonCounts(rows: any[]): Array<[string, number]> {
@@ -97,7 +105,7 @@ export async function registerWorkbook(fresh: any[], all: any[], asOf: string): 
 }
 
 /** Build and send the email to `to` (and a copy to `cc`), and record it. */
-export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: string | null; now: Date; test: boolean; weekKey: string | null }): Promise<{ firms: number; newFirms: number }> {
+export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: string | null; now: Date; test: boolean; weekKey: string | null }): Promise<{ firms: number; newFirms: number; duplicate?: boolean }> {
   const rows = await registerReport(db);
   const since = opts.now.getTime() - 7 * 86_400_000;
   const fresh = rows.filter((r: any) => new Date(r.registered_at).getTime() >= since).sort(sortNewest);
@@ -141,8 +149,25 @@ export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: s
   const attachments = [{ content: workbook.toString("base64"), filename: fileName, type: XLSX_TYPE, disposition: "attachment" as const }];
   // BI_SERVER_REGISTER_WEEKLY_v2 - the copy line may list several people (Todd and Andrew), comma-separated.
   const copies = String(opts.cc ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-  for (const addr of [opts.to, ...copies]) {
-    await mail({ to: addr, subject, html, text, transactional: true, replyTo: copies[0], attachments });
+  // Claim before the first external side effect. A crash after SMTP acceptance
+  // is uncertain and must be reconciled by a human, never blindly retried.
+  const id = randomUUID();
+  if (!opts.test && !opts.weekKey) throw new Error("Missing Friday key");
+  const artifact = await db.query(`INSERT INTO bi_pgi_artifacts(id,week_key,company_ids,workbook,sha256,envelope)
+    VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(week_key) DO NOTHING RETURNING id`,
+    [id,opts.test ? null : opts.weekKey,rows.map(r=>r.company_id),workbook,createHash("sha256").update(workbook).digest("hex"),
+     JSON.stringify({to:opts.to,copies,subject,html,text,fileName})]);
+  if (!artifact.rows.length) return { firms: rows.length, newFirms: fresh.length, duplicate: true };
+  for (const addr of new Set([opts.to, ...copies].map(x=>x.trim().toLowerCase()))) {
+    await db.query(`INSERT INTO bi_pgi_deliveries(artifact_id,recipient) VALUES ($1,$2)`,[id,addr]);
+    try {
+      await mail({ to: addr, subject, html, text, transactional: true, replyTo: copies[0], attachments });
+      await db.query(`UPDATE bi_pgi_deliveries SET state='accepted',accepted_at=now()
+        WHERE artifact_id=$1 AND recipient=$2`,[id,addr]);
+    } catch (error) {
+      await db.query(`UPDATE bi_pgi_deliveries SET state='uncertain' WHERE artifact_id=$1 AND recipient=$2`,[id,addr]);
+      throw error;
+    }
   }
   await db.query(`INSERT INTO bi_pgi_register_sends (to_address, cc_address, firms, new_firms, is_test, week_key) VALUES ($1, $2, $3, $4, $5, $6)`,
     [opts.to, opts.cc, rows.length, fresh.length, opts.test, opts.weekKey]);
@@ -157,6 +182,6 @@ export async function runWeeklyTick(db: Db, mail: Mailer, now = new Date()): Pro
   if (!s.enabled || !s.to_address) return false;
   const done = await db.query(`SELECT 1 FROM bi_pgi_register_sends WHERE week_key = $1 AND NOT is_test LIMIT 1`, [key]);
   if (done.rows.length) return false;
-  await sendWeekly(db, mail, { to: s.to_address, cc: s.cc_address, now, test: false, weekKey: key });
-  return true;
+  const result = await sendWeekly(db, mail, { to: s.to_address, cc: s.cc_address, now, test: false, weekKey: key });
+  return !result.duplicate;
 }

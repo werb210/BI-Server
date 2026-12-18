@@ -29,6 +29,7 @@ export async function addFlowAudience(db: Db, flowId: string, audience: string, 
   const r = await db.query(
     `INSERT INTO bi_flow_members (flow_id, contact_id, email)
      SELECT DISTINCT ON (lower(c.email)) $2::uuid, c.id, lower(btrim(c.email)) ${audienceSql(market)}
+        AND bi_pgi_blocked(c.id,'email') IS NULL
         AND NOT EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.flow_id = $2 AND lower(m.email) = lower(btrim(c.email)))
       ORDER BY lower(c.email), c.created_at
      ON CONFLICT (flow_id, contact_id) DO NOTHING`,
@@ -41,6 +42,9 @@ export async function addFlowAudience(db: Db, flowId: string, audience: string, 
 export async function addRunningAudiences(db: Db): Promise<number> {
   const flows = await db.query(`SELECT id::text AS id, audience, market FROM bi_flows WHERE status = 'active'`);
   let added = 0;
-  for (const f of flows.rows) added += await addFlowAudience(db, f.id, f.audience, f.market);
+  for (const f of flows.rows) {
+    if (process.env.PGI_ACQUISITION_ENABLED === "true" && f.audience === "lender") continue;
+    added += await addFlowAudience(db, f.id, f.audience, f.market);
+  }
   return added;
 }

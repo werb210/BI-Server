@@ -14,75 +14,107 @@ export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: a
 const LENDER_TAG_SQL = (alias: string) =>
   `EXISTS (SELECT 1 FROM unnest(coalesce(${alias}.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'lender%' OR lower(btrim(t)) LIKE 'bank%')`;
 
-/** Put every lender or bank firm with a first real engagement on the register (firms already on it keep their date). */
+// Keep the historical contract separate from provider notifications. A stop flag or a
+// mutable "connected" status is never proof of a conversation.
+const legacy = `
+  WITH candidates(company_id,contact_id,at,kind,reason,rep_id,channel,origin,ref,campaign) AS (
+    SELECT coalesce(c.company_id,f.company_id),f.contact_id,f.created_at,'introduced',
+      'introduced by Boreal''s rep',f.rep_id,'field','field_contact',f.id::text,NULL::text
+    FROM bi_field_contacts f LEFT JOIN bi_contacts c ON c.id=f.contact_id
+    WHERE f.source IN ('manual','card') AND coalesce(f.audience,'') NOT IN ('broker','other')
+    UNION ALL
+    SELECT coalesce(c.company_id,f.company_id),f.contact_id,s.at,s.stage,
+      CASE s.stage WHEN 'meeting_booked' THEN 'booked a call' WHEN 'meeting_held' THEN 'met with us' END,
+      f.rep_id,'field','rep_stage',s.id::text,NULL
+    FROM bi_field_contact_stages s JOIN bi_field_contacts f ON f.id=s.field_contact_id
+    LEFT JOIN bi_contacts c ON c.id=f.contact_id WHERE f.audience='lender'
+    UNION ALL
+    SELECT c.company_id,c.id,m.met_at,'met','met at '||ev.name,ev.rep_id,'field','event',m.id::text,ev.id::text
+    FROM bi_marketing_event_contacts m JOIN bi_marketing_events ev ON ev.id=m.event_id
+    JOIN bi_contacts c ON c.id=m.contact_id WHERE m.audience IN ('lender','bank')
+    UNION ALL
+    SELECT c.company_id,c.id,x.at,x.kind,x.reason,NULL,x.channel,'engagement',c.id::text||':'||x.kind,e.flow_id::text
+    FROM bi_engagement e JOIN bi_contacts c ON c.id=e.contact_id
+    CROSS JOIN LATERAL (VALUES (e.clicked_at,'clicked','clicked a link','email'),
+      (e.booked_at,'booked','booked a call','booking'),(e.met_at,'met','met with us','meeting'),
+      (e.demo_at,'demo','had a demo','meeting')) x(at,kind,reason,channel)
+    WHERE ${LENDER_TAG_SQL("c")} AND (x.kind<>'clicked' OR NOT EXISTS (
+      SELECT FROM bi_contacts dup WHERE dup.id<>c.id AND lower(btrim(dup.email))=lower(btrim(c.email))))
+    UNION ALL
+    SELECT c.company_id,c.id,v.at,'replied','replied',NULL,'email','mail_reply',v.id::text,v.detail->>'flow'
+    FROM bi_engagement_events v JOIN bi_contacts c ON c.id=v.contact_id
+    WHERE v.kind='replied' AND v.detail->>'verified'='true' AND ${LENDER_TAG_SQL("c")}
+    UNION ALL
+    SELECT c.company_id,c.id,a.done_at,'replied','replied on LinkedIn',NULL,'linkedin','li_reply',a.id::text,a.sequence_id::text
+    FROM bi_li_actions a JOIN bi_li_enrollments l ON l.id=a.enrollment_id AND l.contact_id=a.contact_id AND l.sequence_id=a.sequence_id
+    JOIN bi_contacts c ON c.id=a.contact_id
+    WHERE a.kind='reply' AND a.outcome='replied' AND a.substantive AND a.done_by=l.assigned_to AND ${LENDER_TAG_SQL("c")}
+    UNION ALL
+    SELECT c.company_id,c.id,q.created_at,'question','asked a PGI question on our website',NULL,'website','kb',q.id::text,NULL
+    FROM bi_kb_questions q JOIN bi_contacts c ON c.id=q.contact_id
+    WHERE q.role IN ('lender','bank') AND q.status<>'rejected' AND q.source='website'
+      AND lower(btrim(c.email))=lower(btrim(q.asker_email)) AND btrim(q.question)<>''
+      AND coalesce(q.user_agent,'') !~* 'bot|crawler|prefetch|spider|preview'
+      AND NOT EXISTS (SELECT FROM bi_contacts d WHERE d.id<>c.id AND lower(btrim(d.email))=lower(btrim(q.asker_email)))
+    UNION ALL
+    SELECT coalesce(i.company_id,c.company_id),i.contact_id,x.at,x.kind,x.reason,NULL,'website','intake',i.id::text||':'||x.kind,NULL
+    FROM bi_partner_intakes i LEFT JOIN bi_contacts c ON c.id=i.contact_id
+    CROSS JOIN LATERAL (VALUES (i.opened_at,'intake_opened','opened the partner intake'),
+       (i.submitted_at,'intake_sent','sent the partner intake')) x(at,kind,reason)
+    WHERE coalesce(i.answers->>'kind','')<>'broker' AND i.contact_id IS NOT NULL
+      AND (i.company_id IS NULL OR i.company_id=c.company_id)
+      AND (i.submitted_at IS NULL OR lower(btrim(i.email))=lower(btrim(c.email)))
+      AND (x.kind='intake_opened' OR (i.consent_at IS NOT NULL AND i.attested_at IS NOT NULL))
+  )
+  SELECT v.*,coalesce(v.rep_id,o.rep_id) credit,c.marketing_consent_basis basis
+  FROM candidates v JOIN bi_companies co ON co.id=v.company_id LEFT JOIN bi_contacts c ON c.id=v.contact_id
+  LEFT JOIN bi_pgi_owners o ON o.company_id=v.company_id
+  WHERE v.at<=now() AND (v.contact_id IS NULL OR c.company_id=v.company_id)
+    AND NOT coalesce(c.outreach_excluded,false)
+    AND NOT EXISTS (SELECT FROM bi_engagement stop WHERE stop.contact_id=c.id AND stop.reply_kind='unsubscribe' AND stop.lost_at<=v.at)
+    AND NOT EXISTS (SELECT FROM unnest(c.tags) t WHERE lower(btrim(t)) LIKE 'broker%')
+    AND NOT EXISTS (SELECT FROM bi_suppressions s WHERE (s.contact_id=c.id OR lower(s.email)=lower(c.email)
+      OR lower(s.identifier)=lower(c.email)) AND s.reason ~* 'unsubscribe|opt_out|complaint|spam' AND s.created_at<=v.at)
+`;
+
+// INSERT RETURNING and the previous snapshot are disjoint. Register in the same
+// statement, including on a fresh database. Freeze the winner even on late replay.
 export async function syncRegister(db: Db): Promise<number> {
-  const r = await db.query(
-    `INSERT INTO bi_pgi_register (company_id, registered_at, registered_reason, rep_id)
-     SELECT DISTINCT ON (s.company_id) s.company_id, s.at, s.reason, s.rep_id
-       FROM (
-         -- BI_SERVER_REP_REGISTER_v1 - a bank or lender a field rep met in person; brokers stay off.
-         -- BI_SERVER_REP_STAGES_v1 - on the register as soon as the rep enters it (Todd 2026-12-13); "other" (law firms) stays off.
-         -- The reason names no rep: PGI's page never shows who the rep is (rep_name is staff only).
-         SELECT coalesce(c.company_id, f.company_id) AS company_id, f.created_at AS at, 'introduced by Boreal''s rep' AS reason, f.rep_id
-           FROM bi_field_contacts f
-           JOIN bi_field_reps r ON r.id = f.rep_id
-           LEFT JOIN bi_contacts c ON c.id = f.contact_id -- BI_SERVER_REP_FIRMS_v1 - or a firm logged without a person
-          WHERE coalesce(c.company_id, f.company_id) IS NOT NULL AND f.source <> 'qr' AND coalesce(f.audience, '') NOT IN ('broker', 'other')
-            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
-         UNION ALL
-         -- BI_SERVER_MARKETING_EVENTS_v1 - a lender or bank person met at one of our events; brokers stay off.
-         SELECT c.company_id, m.met_at, 'met at ' || ev.name, ev.rep_id
-           FROM bi_marketing_event_contacts m
-           JOIN bi_marketing_events ev ON ev.id = m.event_id
-           JOIN bi_contacts c ON c.id = m.contact_id
-          WHERE c.company_id IS NOT NULL AND m.audience IN ('lender', 'bank')
-            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
-         UNION ALL
-         SELECT c.company_id, x.at, x.reason, NULL::uuid
-           FROM bi_engagement e
-           JOIN bi_contacts c ON c.id = e.contact_id
-           CROSS JOIN LATERAL (VALUES (e.clicked_at, 'clicked a link'), (e.replied_at, 'replied'), (e.booked_at, 'booked a call'),
-                                      (e.met_at, 'met with us'), (e.demo_at, 'had a demo')) AS x(at, reason)
-          WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
-         UNION ALL
-         -- BI_SERVER_REGISTER_LINKEDIN_v1 (Todd 2026-12-14) - a lender or bank person accepted our LinkedIn invitation or
-         -- replied to a LinkedIn message. People we were already connected with (imported connections) count only once they reply.
-         SELECT c.company_id, x.at, x.reason, NULL::uuid
-           FROM bi_contacts c
-           CROSS JOIN LATERAL (
-             SELECT min(a.done_at) AS at, 'accepted our LinkedIn invitation' AS reason FROM bi_li_actions a
-              WHERE a.contact_id = c.id AND a.kind = 'accept' AND a.outcome = 'accepted'
-             UNION ALL
-             SELECT c.linkedin_status_at, 'accepted our LinkedIn invitation'
-              WHERE c.linkedin_status = 'connected' AND NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id)
-             UNION ALL
-             SELECT min(en.replied_at), 'replied on LinkedIn' FROM bi_li_enrollments en WHERE en.contact_id = c.id
-           ) AS x
-          WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
-            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
-         UNION ALL
-         -- BI_SERVER_PGI_KB_v1 - a lender or bank person asked a PGI question on boreal.insure/questions.
-         SELECT c.company_id, q.created_at, 'asked a PGI question on our website', NULL::uuid
-           FROM bi_kb_questions q
-           JOIN bi_contacts c ON c.id = q.contact_id
-          WHERE c.company_id IS NOT NULL AND q.role IN ('lender', 'bank')
-            AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
-         UNION ALL
-         SELECT coalesce(i.company_id, c.company_id), coalesce(i.opened_at, i.submitted_at),
-                CASE WHEN i.opened_at IS NULL THEN 'sent the partner intake' ELSE 'opened the partner intake' END,
-                (SELECT f.rep_id FROM bi_field_contacts f WHERE f.contact_id = i.contact_id ORDER BY f.created_at LIMIT 1)
-           FROM bi_partner_intakes i
-           LEFT JOIN bi_contacts c ON c.id = i.contact_id
-          WHERE coalesce(i.company_id, c.company_id) IS NOT NULL AND coalesce(i.opened_at, i.submitted_at) IS NOT NULL
-            -- BI_SERVER_BROKER_INTAKE_v1 - brokers stay off the register until the broker arrangement is settled.
-            AND coalesce(i.answers->>'kind', '') <> 'broker'
-            AND (c.id IS NULL OR NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%'))
-       ) s
-       JOIN bi_companies co ON co.id = s.company_id
-      ORDER BY s.company_id, s.at
-     ON CONFLICT (company_id) DO NOTHING`,
-  );
+  const r = await db.query(`
+    WITH incoming AS (
+      INSERT INTO bi_pgi_evidence(company_id,contact_id,rep_id,source,channel,account,external_id,
+        occurred_at,kind,reason,verified,qualifying,campaign,consent,audit)
+      SELECT company_id,contact_id,credit,origin,channel,'bi',ref,at,kind,reason,true,reason IS NOT NULL,
+        campaign,jsonb_build_object('basis',basis),jsonb_build_object('record',ref)
+      FROM (${legacy}) eligible ORDER BY origin,ref
+      ON CONFLICT DO NOTHING RETURNING *
+    ), eligible AS (
+      SELECT * FROM incoming WHERE qualifying UNION ALL SELECT * FROM bi_pgi_evidence WHERE verified AND qualifying
+    )
+    INSERT INTO bi_pgi_register(company_id,registered_at,registered_reason,rep_id,evidence_id)
+    SELECT DISTINCT ON (v.company_id) v.company_id,v.occurred_at,v.reason,v.rep_id,v.id
+    FROM eligible v JOIN bi_companies co ON co.id=v.company_id
+    ORDER BY v.company_id,v.occurred_at,v.source,v.account,v.external_id
+    ON CONFLICT (company_id) DO NOTHING`);
   return r.rowCount ?? 0;
+}
+
+export async function reconciliation(db: Db) {
+  const firms = await db.query(`SELECT r.company_id,c.legal_name,r.registered_at,r.registered_reason,r.withdrawn_at,
+    v.reason alternate_reason,v.occurred_at alternate_at,v.channel,v.contact_id,
+    (SELECT min(d.accepted_at) FROM bi_pgi_artifacts a JOIN bi_pgi_deliveries d ON d.artifact_id=a.id
+      WHERE r.company_id=ANY(a.company_ids) AND a.week_key IS NOT NULL AND d.recipient=a.envelope->>'to') confirmed_send,
+    (SELECT min(s.sent_at) FROM bi_pgi_register_sends s WHERE NOT s.is_test AND s.sent_at>=r.listed_at) possible_send
+    FROM bi_pgi_register r JOIN bi_companies c ON c.id=r.company_id
+    LEFT JOIN LATERAL (SELECT * FROM bi_pgi_evidence WHERE company_id=r.company_id AND verified AND qualifying
+      ORDER BY occurred_at,source,account,external_id LIMIT 1) v ON true
+    WHERE r.registered_reason='accepted our LinkedIn invitation' ORDER BY r.registered_at`);
+  // BF owns these tasks. The old integration didn't persist a BF task ID or completion status.
+  const tasks = await db.query(`SELECT a.id activity_id,a.contact_id,a.meta->>'flow_member_id' flow_member_id,
+    a.created_at,f.owner_user_id,f.name FROM bi_contact_activity a JOIN bi_flow_members m ON m.id::text=a.meta->>'flow_member_id'
+    JOIN bi_flows f ON f.id=m.flow_id WHERE a.actor_name='Email flow' AND a.outcome='clicked'
+    AND a.body LIKE 'Clicked a link in the % emails. Call them.' AND m.task_created_at IS NOT NULL`);
+  return { firms: firms.rows, bf_tasks_to_verify: tasks.rows };
 }
 
 export type RegisterPerson = {
@@ -91,6 +123,7 @@ export type RegisterPerson = {
   call: string | null; demo: string | null; intake_opened: string | null; intake_sent: string | null;
 };
 export type RegisterRow = {
+  evidence?: Record<string, unknown> | null;
   company_id: string; company: string; website: string | null; city: string | null; region: string | null; country: string | null;
   registered_at: string; registered_reason: string; listed_at: string;
   first_emailed: string | null; first_opened: string | null; first_clicked: string | null; first_replied: string | null;
@@ -128,8 +161,11 @@ export function stageOf(r: Pick<RegisterRow, "intake_sent" | "intake_opened" | "
 export async function registerReport(db: Db): Promise<RegisterRow[]> {
   const firms = await db.query(
     `SELECT r.company_id::text, coalesce(nullif(co.operating_name, ''), co.legal_name) AS company, co.website, co.city, co.province,
-            co.country, r.registered_at, r.registered_reason, r.listed_at, r.rep_id::text, fr.full_name AS rep_name
-       FROM bi_pgi_register r JOIN bi_companies co ON co.id = r.company_id
+            co.country, r.registered_at, r.registered_reason, r.listed_at, r.rep_id::text, fr.full_name AS rep_name,
+            jsonb_build_object('id',v.id,'contact_id',v.contact_id,'company_id',r.company_id,'channel',v.channel,
+              'source',v.source,'account',v.account,'external_id',v.external_id,'campaign',v.campaign,
+              'message_id',v.message_id,'verified',v.verified,'received_at',v.received_at,'occurred_at',v.occurred_at) evidence
+       FROM bi_pgi_register r LEFT JOIN bi_pgi_evidence v ON v.id=r.evidence_id JOIN bi_companies co ON co.id = r.company_id
        LEFT JOIN bi_field_reps fr ON fr.id = r.rep_id
       WHERE r.withdrawn_at IS NULL
       ORDER BY r.registered_at DESC`,
@@ -138,7 +174,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
   const ids = firms.rows.map((f) => f.company_id);
   const people = await db.query(
     `SELECT c.company_id::text, c.full_name, c.title, c.email, e.sent_at, e.opened_at, e.clicked_at, e.replied_at,
-            least(e.booked_at, e.met_at) AS call_at, e.demo_at, i.opened_at AS intake_opened, i.submitted_at AS intake_sent
+            least(e.booked_at,e.bf_booked_at,e.met_at) AS call_at, e.demo_at, i.opened_at AS intake_opened, i.submitted_at AS intake_sent
        FROM bi_contacts c
        LEFT JOIN bi_engagement e ON e.contact_id = c.id
        LEFT JOIN bi_partner_intakes i ON i.contact_id = c.id
@@ -174,7 +210,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
     const intakes = loose.rows.filter((x) => x.company_id === f.company_id);
     const first = (k: keyof RegisterPerson) => minIso(...ps.map((p) => p[k] as string | null));
     const row: RegisterRow = {
-      company_id: f.company_id, company: f.company, website: f.website ?? null, city: f.city ?? null, region: f.province ?? null,
+      evidence: f.evidence, company_id: f.company_id, company: f.company, website: f.website ?? null, city: f.city ?? null, region: f.province ?? null,
       country: f.country ?? null, registered_at: iso(f.registered_at)!, registered_reason: f.registered_reason, listed_at: iso(f.listed_at)!,
       first_emailed: first("emailed"), first_opened: first("opened"), first_clicked: first("clicked"), first_replied: first("replied"),
       first_call: first("call"), first_demo: first("demo"),
@@ -185,6 +221,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
       stage: "", people: ps, rep_id: f.rep_id ?? null, rep_name: f.rep_name ?? null, rep_stage: furthest.get(f.company_id) ?? null,
     };
     row.stage = stageOf(row);
+    if (row.stage === "Engaged" && f.registered_reason === "replied on LinkedIn") row.stage = "Replied";
     return row;
   });
 }
@@ -205,13 +242,17 @@ export async function openReportLink(db: Db, token: string): Promise<{ id: strin
 }
 
 // ---- the partner intake link in each email ----
-const secret = () => process.env.JWT_SECRET || process.env.BI_JWT_SECRET || "dev-only-intake-secret";
+const secret = () => {
+  const key=process.env.JWT_SECRET || process.env.BI_JWT_SECRET;
+  if(!key) throw Error("intake signing secret unavailable");
+  return key;
+};
 const sign = (contactId: string) => crypto.createHmac("sha256", secret()).update(`intake:${contactId}`).digest("base64url").slice(0, 22);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function intakeToken(contactId: string): string { return `${contactId}.${sign(contactId)}`; }
 export function contactFromIntakeToken(t: string): string | null {
   const [id, sig] = String(t ?? "").split(".");
-  if (!id || !sig || !UUID.test(id)) return null;
+  if (!id || !sig || !UUID.test(id) || !/^[A-Za-z0-9_-]{22}$/.test(sig) || t.split(".").length !== 2) return null;
   const want = sign(id);
   return sig.length === want.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)) ? id : null;
 }
@@ -283,7 +324,7 @@ export async function repContacts(db: Db, repId?: string | null): Promise<RepCon
   const r = await db.query(
     `SELECT f.id::text, f.rep_id::text, fr.full_name AS rep_name, f.audience, f.full_name, coalesce(nullif(f.company_name, ''), co.legal_name) AS company_name,
             f.title, f.email, f.phone_e164, f.source, f.created_at, coalesce(e.sent_at, f.email_sent_at) AS emailed,
-            coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at, e.met_at) AS call_at,
+            coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at,e.bf_booked_at,e.met_at) AS call_at,
             i.opened_at AS intake_opened, i.submitted_at AS intake_sent, pr.registered_at, pr.rep_id::text AS register_rep,
             f.rep_stage, f.rep_stage_at
        FROM bi_field_contacts f

@@ -1,7 +1,3 @@
-// BI_SERVER_v789 - /api/v1/maya-chat and /api/v1/crm/lead:
-//   - 5 per minute and 30 per day per client IP;
-//   - staff SMS alerts at most once per 10 minutes per sender phone / IP;
-//   - Maya emails only the address the visitor gave as their own, once per conversation.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
@@ -26,7 +22,7 @@ vi.mock("../../services/staffNotifyService", async (importOriginal) => {
 process.env.SENDGRID_API_KEY = "SG.test";
 process.env.SENDGRID_FROM = "hello@example.com";
 
-import chatRouter, { resetMayaConversations, ownEmailFrom } from "../chat";
+import chatRouter from "../chat";
 import contactRouter from "../biContactFormRoutes";
 import { resetStaffAlertThrottle } from "../../services/staffNotifyService";
 
@@ -47,7 +43,7 @@ beforeEach(() => {
   smsCreate.mockReset().mockResolvedValue({ sid: "S1" });
   mailSend.mockReset().mockResolvedValue([{}]);
   notifyStaffMock.mockReset().mockResolvedValue({ sent: 1, skipped: 0 });
-  resetMayaConversations();
+
   resetStaffAlertThrottle();
 });
 afterEach(() => vi.useRealTimers());
@@ -59,7 +55,6 @@ const lead = (a: express.Express, ip: string, body: Record<string, unknown>) =>
 
 describe("rate limits: 5 per minute, 30 per day per IP", () => {
   for (const [label, send] of [
-    ["maya-chat", (a: express.Express, ip: string) => chat(a, ip, { message: "hello" })],
     ["crm/lead", (a: express.Express, ip: string) => lead(a, ip, { name: "N", email: "n@example.com", phone: "+14165550100" })],
   ] as const) {
     it(`${label}: the 6th request in a minute is 429; another IP and other routes are unaffected`, async () => {
@@ -116,61 +111,15 @@ describe("staff SMS alerts: once per 10 minutes per sender", () => {
     expect(notifyStaffMock).toHaveBeenCalledTimes(2);
   });
 
-  it("maya-chat texts staff once per IP", async () => {
-    const a = app();
-    const ip = freshIp();
-    await chat(a, ip, { message: "my email is one@example.com", conversation_id: "conv-aaaa1" });
-    await chat(a, ip, { message: "my email is two@example.com", conversation_id: "conv-aaaa2" });
-    expect(smsCreate).toHaveBeenCalledTimes(1);
-    await chat(a, freshIp(), { message: "my email is three@example.com", conversation_id: "conv-aaaa3" });
-    expect(smsCreate).toHaveBeenCalledTimes(2);
-  });
-});
 
-describe("maya-chat confirmation email", () => {
-  it("goes to the visitor's own address, once per conversation", async () => {
+  it.each(["email","linkedin","voice","sms","draft","chat"])("rejects direct external AI requests for %s without side effects", async channel => {
     const a = app();
-    const ip = freshIp();
-    const r1 = await chat(a, ip, { message: "Hi, my email is Jo@Example.com", conversation_id: "conv-bbbb1" });
-    expect(r1.status).toBe(200);
-    expect(mailSend).toHaveBeenCalledTimes(1);
-    expect(mailSend.mock.calls[0][0].to).toBe("jo@example.com");
-    await chat(a, ip, { message: "again: my email is jo@example.com", conversation_id: "conv-bbbb1" });
-    expect(mailSend).toHaveBeenCalledTimes(1);
-  });
-
-  it("never mails an address the visitor did not give as their own", async () => {
-    const a = app();
-    await chat(a, freshIp(), { message: "please send info to my boss at boss@victim.example", conversation_id: "conv-cccc1" });
+    const body = { message: "my email is one@example.com", channel };
+    expect((await chat(a, freshIp(), body)).status).toBe(403);
+    expect((await request(a).post("/api/v1/bi/maya/" + channel).send(body)).status).toBe(403);
+    expect(smsCreate).not.toHaveBeenCalled();
     expect(mailSend).not.toHaveBeenCalled();
-  });
-
-  it("the conversation's own address is fixed: a later different address is not mailed", async () => {
-    const a = app();
-    const ip = freshIp();
-    await chat(a, ip, { message: "hello", email: "me@example.com", conversation_id: "conv-dddd1" });
-    await chat(a, ip, { message: "my email is other@victim.example", conversation_id: "conv-dddd1" });
-    expect(mailSend).not.toHaveBeenCalled();
-    await chat(a, ip, { message: "me@example.com", conversation_id: "conv-dddd1" });
-    expect(mailSend).toHaveBeenCalledTimes(1);
-    expect(mailSend.mock.calls[0][0].to).toBe("me@example.com");
-  });
-
-  it("without a conversation id the client IP stands in, so one email per IP", async () => {
-    const a = app();
-    const ip = freshIp();
-    await chat(a, ip, { message: "my email is p@example.com" });
-    await chat(a, ip, { message: "my email is q@example.com" });
-    expect(mailSend).toHaveBeenCalledTimes(1);
-  });
-
-  it("recognises how visitors state their own address", () => {
-    expect(ownEmailFrom({}, "my email is a@b.co")).toBe("a@b.co");
-    expect(ownEmailFrom({}, "You can reach me at a@b.co")).toBe("a@b.co");
-    expect(ownEmailFrom({}, "  a@b.co ")).toBe("a@b.co");
-    expect(ownEmailFrom({ email: "x@y.co" }, "anything")).toBe("x@y.co");
-    expect(ownEmailFrom({}, "email my friend at a@b.co")).toBeNull();
-    expect(ownEmailFrom({}, "send it to a@b.co")).toBeNull();
+    expect(queryMock).not.toHaveBeenCalled();
   });
 });
 

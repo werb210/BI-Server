@@ -19,6 +19,9 @@ const NON_STAFF_KINDS = new Set(["applicant", "client", "lender", "referrer"]);
 export function isStaffOrServiceClaims(claims: unknown): boolean {
   if (!claims || typeof claims !== "object") return false;
   const c = claims as Record<string, unknown>;
+  // Agent identities have dedicated read-only staff endpoints. Never grant them staff writes.
+  if ([c.source, c.sub, c.iss].some(x => /^(maya(-service)?|agent)$/i.test(String(x)))) return false;
+  if (String(c.scope).startsWith("bi:pgi:")) return false;
   if (c.kind === "service") return true;
   if (c.sub === "bf-server" && c.scope === "bi:service") return true;
   if (typeof c.kind === "string" && NON_STAFF_KINDS.has(c.kind.toLowerCase())) return false;
