@@ -199,9 +199,13 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI acquisition on synthetic firms",
     const page = "https://www.boreal.insure/us-lenders";
     const link = await campaignLink(pool, contactId, flow.id, page);
     expect(link.url).not.toContain(contactId);
+    const [token] = await rows(
+      "SELECT expires_at - interval '30 days' AS issued_at FROM bi_pgi_tokens WHERE digest=$1",
+      [link.digest],
+    );
     const v = {
       token: new URL(link.url).searchParams.get("pgi")!,
-      occurredAt: new Date(Date.now()).toISOString(),
+      occurredAt: token.issued_at.toISOString(),
       page,
       consent: true,
       bot: false,
@@ -211,6 +215,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI acquisition on synthetic firms",
       externalId: randomUUID(),
     };
     for (const bad of [
+      { occurredAt: new Date(token.issued_at.getTime() - 1).toISOString() },
       { consent: false },
       { identityVerified: false },
       { bot: true },

@@ -290,7 +290,7 @@ export async function recordVisit(pool: Pool, v: z.infer<typeof visit>) {
     const link = (
       await db.query(
         `SELECT * FROM bi_pgi_tokens WHERE digest=$1 AND revoked_at IS NULL AND expires_at>now()
-   AND $2::timestamptz BETWEEN expires_at-interval '30 days' AND expires_at FOR SHARE`,
+   AND $2::timestamptz BETWEEN date_trunc('milliseconds', expires_at-interval '30 days') AND expires_at FOR SHARE`,
         [digest(v.token), v.occurredAt],
       )
     ).rows[0];
