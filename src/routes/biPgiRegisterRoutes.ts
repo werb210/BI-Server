@@ -9,14 +9,13 @@
 //   GET  /public/partner-intake?t=<token>  who the intake link is for (and records that it was opened)
 //   POST /public/partner-intake            { t?, answers } send the intake
 import express, { type Request, type Response } from "express";
-import { requireStaffUser } from "../middleware/requireStaffUser";
 import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { ipRateLimit } from "../lib/ipRateLimit";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
 import { runWeeklyTick, saveWeeklySettings, sendWeekly, weeklySettings } from "../services/pgiRegister/weekly"; // BI_SERVER_REGISTER_WEEKLY_v1
 import {
-  cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, repContacts, syncRegister, reconciliation,
+  cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, repContacts, syncRegister,
   type Db,
 } from "../services/pgiRegister/register";
 
@@ -32,10 +31,6 @@ const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Re
 const SITE = "https://www.boreal.insure";
 
 export const pgiRegisterStaffRouter = express.Router();
-pgiRegisterStaffRouter.use("/pgi-register", requireStaffUser);
-pgiRegisterStaffRouter.get("/pgi-register/reconciliation", wrap(async (_req,res) => {
-  res.set("Cache-Control","no-store").json(await reconciliation(db()));
-}));
 pgiRegisterStaffRouter.get("/pgi-register", wrap(async (_req, res) => {
   await syncRegister(db());
   const [rows, links, reps] = await Promise.all([
@@ -56,11 +51,9 @@ pgiRegisterStaffRouter.post("/pgi-register/links", wrap(async (req, res) => {
 // BI_SERVER_REGISTER_WEEKLY_v1 - the Friday registration email to PGI America.
 const emailOk = (v: unknown) => { const x = String(v ?? "").trim().toLowerCase(); return x && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x) ? x.slice(0, 200) : null; };
 pgiRegisterStaffRouter.get("/pgi-register/weekly", wrap(async (_req, res) => {
-  const [s, sends, deliveries] = await Promise.all([weeklySettings(db()),
-    db().query(`SELECT sent_at, to_address, cc_address, firms, new_firms, is_test FROM bi_pgi_register_sends ORDER BY sent_at DESC LIMIT 12`),
-    db().query(`SELECT a.id,a.week_key,a.sha256,d.recipient,d.state,d.attempted_at,d.accepted_at,d.received_at
-      FROM bi_pgi_artifacts a LEFT JOIN bi_pgi_deliveries d ON d.artifact_id=a.id ORDER BY a.created_at DESC LIMIT 100`)]);
-  res.json({ ok: true, settings: s, sends: sends.rows, deliveries: deliveries.rows });
+  const [s, sends] = await Promise.all([weeklySettings(db()),
+    db().query(`SELECT sent_at, to_address, cc_address, firms, new_firms, is_test FROM bi_pgi_register_sends ORDER BY sent_at DESC LIMIT 12`)]);
+  res.json({ ok: true, settings: s, sends: sends.rows });
 }));
 pgiRegisterStaffRouter.put("/pgi-register/weekly", wrap(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can change this." });
@@ -102,20 +95,14 @@ export const pgiRegisterPublicRouter = express.Router();
 pgiRegisterPublicRouter.get("/public/pgi-register", openLimiter, wrap(async (req, res) => {
   const link = await openReportLink(db(), String(req.query.k ?? ""));
   if (!link) return res.status(404).json({ ok: false, error: "not_found", message: "This link is not valid or has been switched off." });
+  await syncRegister(db());
   // BI_SERVER_REP_REGISTER_v1 - which rep introduced a firm is ours; PGI sees Boreal Risk Management as the introducer.
-  const rows = (await registerReport(db())).map(r => ({
-    company:r.company, website:r.website, city:r.city, region:r.region, country:r.country,
-    registered_at:r.registered_at, registered_reason:r.registered_reason, stage:r.stage,
-    people:r.people.map(({name,title,email}) => ({name,title,email}))
-  }));
+  const rows = (await registerReport(db())).map(({ rep_id: _r, rep_name: _n, ...x }) => x);
   res.set("Cache-Control", "no-store");
   res.json({ ok: true, label: link.label, generated_at: new Date().toISOString(), rows });
 }));
 
 pgiRegisterPublicRouter.get("/public/partner-intake", openLimiter, wrap(async (req, res) => {
-  res.set("Cache-Control","no-store");
-  if (req.method==="HEAD" || /bot|crawler|spider|preview|scanner|prefetch/i.test([req.get("user-agent"), req.get("purpose"), req.get("sec-purpose")].join(" ")))
-    return res.json({ok:true, contact:null});
   const contactId = contactFromIntakeToken(String(req.query.t ?? ""));
   if (!contactId) return res.json({ ok: true, contact: null });
   const c = await db().query(
@@ -126,7 +113,7 @@ pgiRegisterPublicRouter.get("/public/partner-intake", openLimiter, wrap(async (r
   );
   const row = c.rows[0];
   if (!row) return res.json({ ok: true, contact: null });
-  // Only a signed contact link on the intake page can record an open.
+  // The page is a real browser running the form, not a mail scanner following a link.
   await db().query(
     `INSERT INTO bi_partner_intakes (contact_id, company_id, email, opened_at) VALUES ($1, $2, $3, now())
      ON CONFLICT (contact_id) WHERE contact_id IS NOT NULL DO UPDATE SET opened_at = coalesce(bi_partner_intakes.opened_at, now()), updated_at = now()`,
@@ -151,13 +138,13 @@ pgiRegisterPublicRouter.post("/public/partner-intake", sendLimiter, wrap(async (
   if (problems.length) return res.status(400).json({ ok: false, error: "incomplete", problems });
   let contactId = contactFromIntakeToken(String(req.body?.t ?? ""));
   if (!contactId && answers.submitter?.email) {
-    contactId = (await db().query(`SELECT min(id::text) id FROM bi_contacts WHERE lower(btrim(email)) = lower(btrim($1)) HAVING count(*)=1`, [answers.submitter.email])).rows[0]?.id ?? null;
+    contactId = (await db().query(`SELECT id::text FROM bi_contacts WHERE lower(email) = lower($1) LIMIT 1`, [answers.submitter.email])).rows[0]?.id ?? null;
   }
   let companyId: string | null = contactId
     ? (await db().query(`SELECT company_id::text FROM bi_contacts WHERE id = $1`, [contactId])).rows[0]?.company_id ?? null
     : null;
   if (!companyId && answers.institution.legal_name) {
-    companyId = (await db().query(`SELECT min(id::text) id FROM bi_companies WHERE lower(legal_name) = lower($1) OR lower(operating_name) = lower($1) HAVING count(*)=1`, [answers.institution.legal_name])).rows[0]?.id ?? null;
+    companyId = (await db().query(`SELECT id::text FROM bi_companies WHERE lower(legal_name) = lower($1) OR lower(operating_name) = lower($1) LIMIT 1`, [answers.institution.legal_name])).rows[0]?.id ?? null;
   }
   const has = answers.existing.has_agreement === "yes";
   const vals = [contactId, companyId, answers.submitter?.email ?? null, JSON.stringify(answers), has, answers.existing.with, answers.existing.since,

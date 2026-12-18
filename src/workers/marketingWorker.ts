@@ -265,13 +265,6 @@ export function biDefaultSender(): string {
   return v.includes("@") ? v : "andrew.p@boreal.financial"; // BI_SERVER_BLOCK_v518 - andrew@ is not a real mailbox (Graph ErrorInvalidUser)
 }
 
-export function digitalTask(title: string, notes: string): [string, string] {
-  if (/\b(call(?:ing|back)?|phone|dial|ring|voicemail)\b|tel:/i.test(title + " " + notes)) {
-    return ["Review digital follow-up", "Check consent and offer the booking link by an approved digital channel."];
-  }
-  return [title, notes];
-}
-
 async function processOne(enr: Enrollment): Promise<void> {
   const seq = await loadSequence(enr.sequence_id);
   if (!seq || seq.status !== "active") {
@@ -308,13 +301,6 @@ async function processOne(enr: Enrollment): Promise<void> {
     return;
   }
 
-  if (step.type !== "wait") {
-    const guard = await pool.query("SELECT bi_pgi_blocked($1,$2,$3) reason",[enr.contact_id,step.type,enr.id]);
-    if (guard.rows[0]?.reason) {
-      await pool.query("UPDATE bi_sequence_enrollments SET status='paused',paused_reason=$2,next_step_at=NULL WHERE id=$1",[enr.id,guard.rows[0].reason]);
-      return;
-    }
-  }
   const skip = (step.conditions || {})["skip_if"] as Record<string, unknown> | undefined;
   if (skip?.on_suppression_list && step.type !== "task" && step.type !== "wait") {
     const ch = step.type as "sms" | "email";
@@ -377,7 +363,8 @@ async function processOne(enr: Enrollment): Promise<void> {
     } else {
       const result = await createTask(
         step.assignee_user_id,
-        ...digitalTask(step.subject?.trim() || "BI sequence task", step.body ?? ""),
+        step.subject?.trim() || "BI sequence task",
+        step.body ?? "",
       );
       if (result.ok) {
         await recordEvent(enr.id, step.id, "sent", null, step.assignee_user_id, { task_id: result.taskId });

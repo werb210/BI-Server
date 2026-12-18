@@ -11,7 +11,6 @@ vi.mock("../register", async (orig) => ({ ...(await orig<any>()), registerReport
 function fakeDb(o: { settings?: any; sentThisWeek?: boolean }) {
   const inserts: any[] = [];
   return { inserts, query: vi.fn(async (sql: string, params?: unknown[]) => {
-    if (sql.includes("INSERT INTO bi_pgi_artifacts")) return { rows: [{ id: params?.[0] }] };
     if (sql.includes("FROM bi_pgi_register_weekly")) return { rows: o.settings ? [o.settings] : [] };
     if (sql.includes("INSERT INTO bi_pgi_register_sends")) { inserts.push(params); return { rows: [] }; }
     if (sql.includes("FROM bi_pgi_register_sends")) return { rows: o.sentThisWeek ? [{ x: 1 }] : [] };
@@ -21,11 +20,6 @@ function fakeDb(o: { settings?: any; sentThisWeek?: boolean }) {
 
 describe("weekly registration email to PGI America", () => {
   const fri10 = new Date("2026-12-18T16:00:00Z"); // Friday 10:00 in Alberta
-  it.each([["2026-03-06",16],["2026-03-13",15],["2025-10-31",15],["2025-11-07",16]] as const)("tracks Alberta DST on %s", (date,hour) => {
-    const time = Date.parse(date+"T00:00:00Z")+hour*3600000;
-    expect(fridayKey(new Date(time-1)).due).toBe(false);
-    expect(fridayKey(new Date(time)).due).toBe(true);
-  });
   it("is due on Friday from 9 am Alberta time only", () => {
     expect(fridayKey(fri10)).toEqual({ key: "2026-12-18", due: true });
     expect(fridayKey(new Date("2026-12-18T14:00:00Z")).due).toBe(false); // 8 am

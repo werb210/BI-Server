@@ -18,7 +18,7 @@ import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, 
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const userKey = (req: Request) => { const u = (req as any).user ?? {}; const v = String(u.id ?? u.userId ?? u.staffUserId ?? u.sub ?? u.email ?? "").slice(0, 120); return v || null; };
+const userKey = (req: Request) => { const u = (req as any).user ?? {}; const v = String(u.id ?? u.userId ?? u.sub ?? u.email ?? "").slice(0, 120); return v || null; };
 const myName = (req: Request) => { const u = (req as any).user ?? {}; return String(u.name ?? [u.first_name, u.last_name].filter(Boolean).join(" ") ?? "").trim().slice(0, 120) || null; };
 
 export const biLinkedInConnectRouter = express.Router();
@@ -165,12 +165,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/pending-accepts/:enrollmentId", 
 biLinkedInConnectRouter.post("/linkedin-connect/enrollments/:enrollmentId/replied", wrapSeq(async (req, res) => {
   const id = String(req.params.enrollmentId);
   if (!UUID.test(id)) return res.status(404).json({ ok: false, error: "not_found" });
-  const r = await markReplied(pool as any, id, me(req), req.body?.verified_pgi_reply === true && !req.body?.opt_out && !req.body?.automated);
-  if (r && req.body?.opt_out === true) {
-    await pool.query(`INSERT INTO bi_suppressions(contact_id,identifier,channel,reason)
-      SELECT contact_id,contact_id::text,'all','unsubscribe' FROM bi_li_enrollments
-      WHERE id=$1 AND assigned_to=$2 ON CONFLICT DO NOTHING`,[id,userKey(req)]);
-  }
+  const r = await markReplied(pool as any, id, me(req));
   if (!r) return res.status(404).json({ ok: false, error: "not_found" });
   res.json({ ok: true });
 }));

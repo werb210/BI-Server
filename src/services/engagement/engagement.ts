@@ -35,12 +35,12 @@ const DUE_HOURS: Record<string, number> = { replied: 24, booked: 24, clicked: 48
 
 const ANSWERED = `e.responded_at IS NOT NULL AND e.replied_at IS NOT NULL AND e.responded_at >= COALESCE(e.last_reply_at, e.replied_at)`;
 export const STAGE_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN 'lost' WHEN e.signed_up_at IS NOT NULL THEN 'signed_up'
-  WHEN e.demo_at IS NOT NULL THEN 'demo' WHEN e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN 'initial_call'
+  WHEN e.demo_at IS NOT NULL THEN 'demo' WHEN e.booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN 'initial_call'
   WHEN ${ANSWERED} AND e.responded_at < now() - interval '${FOLLOW_UP_DAYS} days' THEN 'follow_up'
   WHEN ${ANSWERED} THEN 'responded' WHEN e.replied_at IS NOT NULL THEN 'replied'
   WHEN e.clicked_at IS NOT NULL THEN 'clicked' WHEN e.opened_at IS NOT NULL THEN 'opened' ELSE 'emailed' END`;
-export const STAGE_AT_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN e.lost_at WHEN e.signed_up_at IS NOT NULL THEN e.signed_up_at
-  WHEN e.demo_at IS NOT NULL THEN e.demo_at WHEN e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN COALESCE(e.booked_at, e.met_at, e.bf_booked_at)
+const STAGE_AT_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN e.lost_at WHEN e.signed_up_at IS NOT NULL THEN e.signed_up_at
+  WHEN e.demo_at IS NOT NULL THEN e.demo_at WHEN e.booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN COALESCE(e.booked_at, e.met_at)
   WHEN ${ANSWERED} THEN e.responded_at WHEN e.replied_at IS NOT NULL THEN COALESCE(e.last_reply_at, e.replied_at)
   WHEN e.clicked_at IS NOT NULL THEN e.clicked_at WHEN e.opened_at IS NOT NULL THEN e.opened_at ELSE e.sent_at END`;
 
@@ -129,9 +129,7 @@ export async function syncEngagement(db: Db): Promise<Record<string, number>> {
 export async function assignOwners(db: Db): Promise<number> {
   const need = await db.query(
     `SELECT e.contact_id, f.owner_user_id, f.owner_name FROM bi_engagement e LEFT JOIN bi_flows f ON f.id = e.flow_id
-      WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NULL
-      AND NOT EXISTS(SELECT FROM bi_pgi_owners o JOIN bi_contacts c ON c.company_id=o.company_id WHERE c.id=e.contact_id AND o.pgi_control<>'handoff')
-      ORDER BY e.follow_up_due_at LIMIT 500`,
+      WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NULL ORDER BY e.follow_up_due_at LIMIT 500`,
   );
   if (!need.rows.length) return 0;
   const { followers } = await getSettings(db);
@@ -162,7 +160,7 @@ export async function contactIdsByEmail(db: Db, email: string): Promise<string[]
   if (!e.includes("@")) return [];
   const r = await db.query(
     `SELECT id FROM bi_contacts WHERE lower(btrim(email)) = $1 OR lower(btrim(coalesce(secondary_email, ''))) = $1`, [e]);
-  return r.rows.length === 1 ? [String(r.rows[0].id)] : [];
+  return r.rows.map((x) => String(x.id));
 }
 
 async function ensureRow(db: Db, contactId: string): Promise<void> {
@@ -176,7 +174,6 @@ async function logEvent(db: Db, contactId: string, kind: string, detail: Record<
 /** A reply someone sent: what kind it is, and a follow-up unless it closes the door. Only for contacts we marketed to. */
 export async function recordReply(db: Db, input: { contactId: string; at: Date; subject?: string | null; body?: string | null; mailbox?: string | null }): Promise<ReplyKind | null> {
   // Only people the flows emailed: a stranger writing in is not a marketing reply.
-  if (/auto(matic)?[ -]?(reply|response)|out of (the )?office|delivery (failure|status notification)/i.test([input.subject,input.body].join(" "))) return null;
   const ex = await db.query(
     `SELECT 1 FROM bi_engagement WHERE contact_id = $1 UNION ALL
      SELECT 1 FROM bi_flow_members WHERE contact_id = $1 AND first_sent_at IS NOT NULL LIMIT 1`, [input.contactId]);
@@ -194,13 +191,7 @@ export async function recordReply(db: Db, input: { contactId: string; at: Date; 
       WHERE contact_id = $1`,
     [input.contactId, input.at, kind, input.subject ? String(input.subject).slice(0, 300) : null, snippet, input.mailbox ?? null, closes],
   );
-  const flow = await db.query(`SELECT m.flow_id FROM bi_flow_members m JOIN bi_flows f ON f.id=m.flow_id
-    WHERE m.contact_id=$1 AND m.first_sent_at <= $2 AND f.audience='lender'
-      AND (lower(btrim(f.reply_to))=lower(btrim($3)) OR lower(btrim($3))=lower(btrim($4)))
-      AND NOT EXISTS (SELECT FROM bi_contacts c WHERE c.id<>m.contact_id AND lower(m.email) IN (lower(c.email),lower(c.secondary_email)))
-    ORDER BY m.first_sent_at DESC LIMIT 1`,[input.contactId,input.at,input.mailbox||null,process.env.BI_SENDGRID_FROM_EMAIL||process.env.SENDGRID_FROM||null]);
-  const verified = !!flow.rows.length && !!snippet && !/^(thanks|thank you|ok|okay|hello|hi)[.! ]*$/i.test(snippet) && ["interested","question","not_now","not_interested"].includes(kind);
-  await logEvent(db, input.contactId, "replied", { kind, verified, flow:flow.rows[0]?.flow_id, subject: input.subject ?? null, mailbox: input.mailbox ?? null }, null, input.at);
+  await logEvent(db, input.contactId, "replied", { kind, subject: input.subject ?? null, mailbox: input.mailbox ?? null }, null, input.at);
   return kind;
 }
 
@@ -249,7 +240,6 @@ export async function createFollowUpTasks(db: Db, task: (owner: string, title: s
             GREATEST(e.replied_at, e.booked_at) AS trig, c.full_name, c.organization_name, c.email, c.phone_e164, f.name AS flow_name
        FROM bi_engagement e JOIN bi_contacts c ON c.id = e.contact_id LEFT JOIN bi_flows f ON f.id = e.flow_id
       WHERE e.follow_up_due_at IS NOT NULL AND e.owner_user_id IS NOT NULL AND e.follow_up_reason IN ('replied', 'booked')
-        AND NOT EXISTS(SELECT FROM bi_pgi_owners o WHERE o.company_id=c.company_id AND o.pgi_control<>'handoff')
         AND e.task_for IS DISTINCT FROM GREATEST(e.replied_at, e.booked_at) LIMIT 100`,
   );
   let n = 0;
@@ -269,8 +259,8 @@ export async function createFollowUpTasks(db: Db, task: (owner: string, title: s
 }
 
 const CARD_SQL = `e.contact_id, e.stage, e.stage_at, e.flow_id, f.name AS flow_name, e.reply_kind, e.reply_subject, e.reply_snippet,
-  e.owner_user_id, e.owner_name, e.follow_up_due_at, e.follow_up_reason, coalesce(e.meeting_at,e.bf_meeting_at) AS meeting_at, e.meeting_outcome, e.sent_at, e.opened_at,
-  e.clicked_at, e.replied_at, coalesce(e.booked_at,e.bf_booked_at) AS booked_at, e.met_at, e.signed_up_at, e.lost_at, c.full_name, c.organization_name, c.email, c.phone_e164,
+  e.owner_user_id, e.owner_name, e.follow_up_due_at, e.follow_up_reason, e.meeting_at, e.meeting_outcome, e.sent_at, e.opened_at,
+  e.clicked_at, e.replied_at, e.booked_at, e.met_at, e.signed_up_at, e.lost_at, c.full_name, c.organization_name, c.email, c.phone_e164,
   e.last_reply_at, e.responded_at, e.replied_key, e.demo_at, e.lost_reason, coalesce(mk.keys, '{}') AS sent_keys`;
 // BI_SERVER_PIPELINE_v1 - every flow email the contact has been sent (e1..n4 = the four first emails, o1/o2 = after an open,
 // c1 = after a click), across their flows.
@@ -315,7 +305,7 @@ export async function funnel(db: Db, since?: Date | null) {
   // BI_SERVER_PIPELINE_v1 - "reached" counts: how many got to each stage or past it.
   const cols = `count(*)::int AS sent, count(e.opened_at)::int AS opened, count(e.clicked_at)::int AS clicked, count(e.replied_at)::int AS replied,
     count(*) FILTER (WHERE e.responded_at IS NOT NULL AND e.replied_at IS NOT NULL)::int AS responded,
-    count(*) FILTER (WHERE e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL)::int AS initial_call, count(e.demo_at)::int AS demo,
+    count(*) FILTER (WHERE e.booked_at IS NOT NULL OR e.met_at IS NOT NULL)::int AS initial_call, count(e.demo_at)::int AS demo,
     count(e.signed_up_at)::int AS signed_up, count(e.lost_at)::int AS lost`;
   const total = await db.query(`SELECT ${cols} FROM bi_engagement e ${w}`, p);
   const byFlow = await db.query(`SELECT e.flow_id, coalesce(f.name, 'No flow') AS name, ${cols} FROM bi_engagement e LEFT JOIN bi_flows f ON f.id = e.flow_id ${w} GROUP BY 1, 2 ORDER BY sent DESC`, p);
@@ -344,7 +334,7 @@ export async function digestFor(db: Db, ownerId: string) {
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'replied')::int AS replies,
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'booked')::int AS bookings,
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'clicked')::int AS clickers,
-            count(*) FILTER (WHERE coalesce(meeting_at,bf_meeting_at)::date = (now() AT TIME ZONE 'America/Edmonton')::date)::int AS meetings_today
+            count(*) FILTER (WHERE meeting_at::date = (now() AT TIME ZONE 'America/Edmonton')::date)::int AS meetings_today
        FROM bi_engagement WHERE owner_user_id = $1`, [ownerId]);
   const top = await db.query(
     `SELECT c.full_name, c.organization_name, e.follow_up_reason, e.reply_kind, e.follow_up_due_at

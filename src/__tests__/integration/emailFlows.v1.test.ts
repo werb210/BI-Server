@@ -105,7 +105,6 @@ const haveDb = !!process.env.DATABASE_URL;
     expect(r.clicked).toBe(1);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toContain("clicker");
-    expect(tasks[0]).not.toMatch(/call|phone|dial/i);
     expect(sent.map((s) => `${s.to.split(".")[0]}:${s.job.slice(-2)}`)).toEqual(["clicker:c1"]);
     expect((await member("clicker")).status).toBe("done");
     expect((await member("opener")).next_key).toBe("o1");
@@ -119,7 +118,7 @@ const haveDb = !!process.env.DATABASE_URL;
     sent.length = 0;
     await runFlowTick(pool, deps, at(7, 1)); // the next Monday
     expect(sent.map((s) => `${s.to.split(".")[0]}:${s.job.slice(-2)}`).sort()).toEqual(["quiet:n2", "scanner:n2"]);
-    expect(tasks).toHaveLength(1); // still one digital task; a second tick never repeats it
+    expect(tasks).toHaveLength(1); // still one call task; a second tick never repeats it
   });
 
   it("a reply to the reply-to mailbox stops that person's flow (BI_SERVER_FLOW_REPLY_STOP_v1)", async () => {
