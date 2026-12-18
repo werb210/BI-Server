@@ -1,3 +1,5 @@
+import { reviewBf } from "../services/acquisition/bfEvents";
+import { bfCapabilities } from "../services/acquisition/providers";
 import { Router, type RequestHandler } from "express";
 import { z } from "zod";
 import { pool } from "../db";
@@ -57,6 +59,22 @@ acquisitionService.post("/visit", authorize("bi-website", "bi:pgi:visit"), async
 });
 
 acquisitionStaff.use(requireStaffUser);
+acquisitionStaff.use((req, res, next) => {
+  if ((req.header("X-Silo") ?? "BI") !== "BI" || ((req.user as any).silo ?? "BI") !== "BI")
+    return res.sendStatus(403);
+  next();
+});
+acquisitionStaff.get("/capabilities", (_req, res) => res.json(bfCapabilities));
+acquisitionStaff.get("/contacts/:id/bookings", async (req, res) => {
+  if (!z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
+  const result = await pool.query(
+    `SELECT id,source,kind,occurred_at,details->>'start' AS starts_at,
+     details->>'end' AS ends_at,details->>'duration' AS minutes,details->>'meeting' AS meeting
+     FROM bi_pgi_bf_bookings WHERE contact_id=$1 ORDER BY occurred_at DESC LIMIT 100`,
+    [req.params.id],
+  );
+  res.set("Cache-Control", "no-store").json(result.rows);
+});
 acquisitionStaff.get("/queue", async (req, res) => {
   const user = req.user as any;
   const admin = ["admin", "owner"].includes(String(user.role).toLowerCase());
@@ -124,11 +142,28 @@ acquisitionStaff.get("/routes", async (req, res) => {
   const offset = Math.max(0, Math.trunc(Number(req.query.offset) || 0));
   res
     .set("Cache-Control", "no-store")
-    .json((await pool.query("SELECT * FROM bi_pgi_routes ORDER BY contact_id LIMIT 500 OFFSET $1", [offset])).rows);
+    .json(
+      (await pool.query("SELECT * FROM bi_pgi_routes ORDER BY contact_id LIMIT 500 OFFSET $1", [offset])).rows,
+    );
 });
 acquisitionStaff.use((req, res, next) => {
   if (!["admin", "owner"].includes(String((req.user as any).role).toLowerCase())) return res.sendStatus(403);
   next();
+});
+acquisitionStaff.get("/bf/review", async (_req, res) => {
+  const result = await pool.query(`SELECT id,source,kind,reason,occurred_at,payload->'evidence' AS evidence,
+ payload->'resolution' AS resolution,account,external_id,reviewed_at FROM bi_pgi_bf_events
+ WHERE state='review' ORDER BY received_at LIMIT 100`);
+  res.set("Cache-Control", "no-store").json(result.rows);
+});
+acquisitionStaff.post("/bf/review/:id", async (req, res) => {
+  const actor = (req.user as any).staffUserId;
+  if (!actor) return res.sendStatus(403);
+  const input = z.strictObject({ action: z.enum(["retry", "dismiss"]) }).safeParse(req.body);
+  if (!input.success || !z.uuid().safeParse(req.params.id).success) return res.sendStatus(400);
+  const state = await reviewBf(pool, req.params.id, actor, input.data.action);
+  if (!state) return res.sendStatus(409);
+  res.json({ state });
 });
 acquisitionStaff.post("/preview", async (_req, res) => {
   res.json(await transaction(pool, (db) => evaluate(db, true)));
@@ -148,8 +183,9 @@ acquisitionStaff.post("/links", async (req, res) => {
   }
 });
 acquisitionStaff.post("/links/:digest/revoke", async (req, res) => {
-  const row = await pool.query("UPDATE bi_pgi_tokens SET revoked_at=now() WHERE digest=$1 AND revoked_at IS NULL", [
-    req.params.digest,
-  ]);
+  const row = await pool.query(
+    "UPDATE bi_pgi_tokens SET revoked_at=now() WHERE digest=$1 AND revoked_at IS NULL",
+    [req.params.digest],
+  );
   res.sendStatus(row.rowCount ? 204 : 404);
 });

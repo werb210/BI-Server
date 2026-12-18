@@ -111,7 +111,7 @@ export async function appendActivity(db: PoolClient, a: Activity) {
         row.company_id,
         row.id,
         channel === "review" || row.pgi_control === "handoff" ? null : row.rep_id,
-        row.owner ?? (a.channel === "linkedin" ? a.account : null),
+        row.owner ?? (a.channel === "linkedin" && !a.source.startsWith("linkedin_") ? a.account : null),
         channel,
         { kind: a.kind, evidence: id },
       ],
@@ -127,19 +127,16 @@ export async function appendActivity(db: PoolClient, a: Activity) {
     return "review";
   }
   const detail = { channel: a.channel, source: a.source, evidence: id };
-  await db.query(`INSERT INTO bi_engagement_events(contact_id,kind,detail,at,evidence_id) VALUES ($1,$2,$3,$4,$5)`, [
-    row.id,
-    a.kind,
-    detail,
-    a.occurredAt,
-    id,
-  ]);
+  await db.query(
+    `INSERT INTO bi_engagement_events(contact_id,kind,detail,at,evidence_id) VALUES ($1,$2,$3,$4,$5)`,
+    [row.id, a.kind, detail, a.occurredAt, id],
+  );
   await db.query(
     `INSERT INTO bi_contact_activity(id,contact_id,actor_name,event_type,outcome,body,meta,occurred_at)
   VALUES(gen_random_uuid(),$1,'PGI','note',$2,$3,$4,$5)`,
     [row.id, a.kind, `PGI ${a.channel}: ${a.kind}`, detail, a.occurredAt],
   );
-  if (a.kind === "replied") await queue("human");
+  if (["replied", "message_notice", "lead"].includes(a.kind)) await queue("human");
   if (a.kind === "bounce" || a.kind === "opt_out") {
     await db.query(
       `INSERT INTO bi_suppressions(contact_id,email,identifier,channel,reason) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
@@ -152,7 +149,16 @@ export async function appendActivity(db: PoolClient, a: Activity) {
       ],
     );
   }
-  const stop = ["replied", "opt_out", "booked", "met", "signed_up", "intake_sent"].includes(a.kind);
+  const stop = [
+    "replied",
+    "message_notice",
+    "lead",
+    "opt_out",
+    "booked",
+    "met",
+    "signed_up",
+    "intake_sent",
+  ].includes(a.kind);
   if (stop || a.kind === "bounce") {
     await db.query(
       `UPDATE bi_flow_members SET status='stopped',stop_reason=$2,next_at=NULL,next_key=NULL
@@ -195,7 +201,8 @@ export async function appendActivity(db: PoolClient, a: Activity) {
 export async function receiveNotice(pool: Pool, n: Notice) {
   return transaction(pool, async (db) => {
     const li = n.channel === "linkedin";
-    if ((li && ["clicked", "opened", "bounce"].includes(n.kind)) || (!li && n.kind === "accepted")) return "unmatched";
+    if ((li && ["clicked", "opened", "bounce"].includes(n.kind)) || (!li && n.kind === "accepted"))
+      return "unmatched";
     const match = await db.query(
       li
         ? `SELECT l.sequence_id campaign FROM bi_li_enrollments l JOIN bi_li_actions a ON a.enrollment_id=l.id
@@ -285,7 +292,8 @@ export const visit = z.strictObject({
   identityVerified: z.boolean(),
 });
 export async function recordVisit(pool: Pool, v: z.infer<typeof visit>) {
-  if (!v.consent || !v.identityVerified || v.bot || v.prefetch || v.forwarded || !safePage(v.page)) return "anonymous";
+  if (!v.consent || !v.identityVerified || v.bot || v.prefetch || v.forwarded || !safePage(v.page))
+    return "anonymous";
   return transaction(pool, async (db) => {
     const link = (
       await db.query(

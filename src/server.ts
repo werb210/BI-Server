@@ -34,6 +34,7 @@ import biFlowRoutes from "./routes/biFlowRoutes"; // BI_SERVER_EMAIL_FLOWS_v1
 import biEngagementRoutes from "./routes/biEngagementRoutes"; // BI_SERVER_ENGAGEMENT_v1
 import { acquisitionService, acquisitionStaff } from "./routes/biPgiAcquisition";
 import { startAcquisition } from "./workers/pgiAcquisition";
+import { startBfPgiEvents } from "./workers/bfPgiEvents";
 import { pgiRegisterPublicRouter, pgiRegisterStaffRouter, startRegisterWeeklyJob } from "./routes/biPgiRegisterRoutes"; // BI_SERVER_PGI_REGISTER_v1
 import { kbPublicRouter, kbStaffRouter, startKbBatchJob } from "./routes/biKbRoutes"; // BI_SERVER_PGI_KB_v1
 import { marketingEventsRouter } from "./routes/biMarketingEventRoutes"; // BI_SERVER_MARKETING_EVENTS_v1
@@ -721,6 +722,7 @@ async function bootstrapInner() {
       ["fieldFollowUp",    startFieldFollowUpJob], // BI_SERVER_FIELD_REPS_v1 - the 72-hour follow-up text
       ["kbBatch",          startKbBatchJob], // BI_SERVER_PGI_KB_v1 - new questions to PGI America every 20 minutes
       ["pgiAcquisition", startAcquisition],
+      ["bfPgiEvents", startBfPgiEvents],
       ["registerWeekly",   startRegisterWeeklyJob], // BI_SERVER_REGISTER_WEEKLY_v1 - Friday registration email to PGI America
     ] as const) {
       try { fn(); } catch (e) {

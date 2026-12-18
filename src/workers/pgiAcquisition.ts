@@ -13,7 +13,7 @@ import {
   permitted,
   prospectSql,
 } from "../services/acquisition/policy";
-import { bfRequest, configured } from "../services/acquisition/providers";
+import { enrichmentResult, type ProviderRequest } from "../services/acquisition/providers";
 import { appendActivity, transaction } from "../services/acquisition/events";
 import { syncRegister } from "../services/pgiRegister/register";
 import { advanceAll, graphOf, markStep, mine } from "../services/linkedin/sequences";
@@ -26,14 +26,14 @@ const budget = () => Number(process.env.PGI_DAILY_CENTS);
 const price = () => Number(process.env.PGI_LOOKUP_CENTS);
 function canEnrich() {
   return (
-    configured("enrich") &&
+    !!process.env.PGI_CONTRACTED_PROVIDER &&
     Number.isSafeInteger(price()) &&
     price() > 0 &&
     Number.isSafeInteger(budget()) &&
     budget() >= price()
   );
 }
-async function decide(db: PoolClient, c: any): Promise<Route> {
+async function decide(db: PoolClient, c: any, provider?: ProviderRequest): Promise<Route> {
   const none = (reason: string) => ({ path: "none", reason });
   if (!c.company_id) return none("missing_company");
   if (!c.lender) return none("outside_audience");
@@ -55,6 +55,7 @@ async function decide(db: PoolClient, c: any): Promise<Route> {
   if (
     !c.email_block &&
     !c.cached &&
+    provider &&
     canEnrich() &&
     permitted(c, "enrich") &&
     permitted(c, "email") &&
@@ -69,14 +70,16 @@ async function decide(db: PoolClient, c: any): Promise<Route> {
     if (c.connection_owner && c.owner_id !== c.connection_owner) return none("connection_owned_elsewhere");
     return { path: "linkedin", reason: "manual_linkedin", key: c.owner_id || "staff" };
   }
-  if (permitted(c, "ads") && configured("ads"))
+  if (permitted(c, "ads") && provider && process.env.PGI_BF_AD_AUDIENCE)
     return { path: "ads", reason: "bf_audience", key: process.env.PGI_BF_AD_AUDIENCE };
+  if (permitted(c, "ads") && !provider) return none("bf_contact_ads_unavailable");
+  if (permitted(c, "enrich") && !provider) return none("bf_enrichment_unavailable");
   return none(c.email_block || c.linkedin_block || "no_permitted_channel");
 }
 
 // A rotating cursor is implicit in evaluated_at. Changes are re-evaluated without
 // an unbounded table scan in application memory.
-export async function evaluate(db: PoolClient, dry: boolean) {
+export async function evaluate(db: PoolClient, dry: boolean, provider?: ProviderRequest) {
   const contacts = await db.query(
     prospectSql +
       ` LEFT JOIN bi_pgi_routes r ON r.contact_id=c.id
@@ -85,7 +88,7 @@ export async function evaluate(db: PoolClient, dry: boolean) {
   );
   const decisions = [];
   for (const c of contacts.rows) {
-    const route = await decide(db, c);
+    const route = await decide(db, c, provider);
     decisions.push({ contact: c.id, ...route });
     if (dry) continue;
     await db.query(
@@ -117,11 +120,13 @@ export async function evaluate(db: PoolClient, dry: boolean) {
 }
 
 export async function queueGraph(db: PoolClient) {
-  const teams = await db.query(`SELECT DISTINCT s.id,s.graph,s.team,s.created_by,e.assigned_to FROM bi_li_sequences s
+  const teams =
+    await db.query(`SELECT DISTINCT s.id,s.graph,s.team,s.created_by,e.assigned_to FROM bi_li_sequences s
    JOIN bi_li_enrollments e ON e.sequence_id=s.id WHERE e.status='active' AND s.status='active' AND e.assigned_to IS NOT NULL`);
   for (const s of teams.rows) {
     const me = { id: s.assigned_to, name: null };
-    if (graphApproved(s.id, s.graph) && mine(s, me)) await advanceAll(db, [{ ...s, g: graphOf(s) }], me, new Date());
+    if (graphApproved(s.id, s.graph) && mine(s, me))
+      await advanceAll(db, [{ ...s, g: graphOf(s) }], me, new Date());
   }
   const due = await db.query(`SELECT e.id,e.contact_id,e.sequence_id,e.assigned_to,e.node_id,s.graph,c.company_id
   FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id=e.sequence_id JOIN bi_contacts c ON c.id=e.contact_id
@@ -137,7 +142,7 @@ export async function queueGraph(db: PoolClient) {
   }
 }
 
-async function enrich(db: PoolClient, c: any, j: any, request: typeof bfRequest) {
+async function enrich(db: PoolClient, c: any, j: any, request: ProviderRequest) {
   // Reserve the maximum fee under the same cross-instance budget lock.
   await db.query("SELECT pg_advisory_xact_lock(649001)");
   const cost = price();
@@ -151,7 +156,8 @@ async function enrich(db: PoolClient, c: any, j: any, request: typeof bfRequest)
   if (!reserved.rowCount) return "cancelled";
   let r;
   try {
-    r = await request("enrich", j.id, c.id, cost);
+    r = enrichmentResult.parse(await request("enrich", j.id, c.id, cost));
+    if (r.provider !== process.env.PGI_CONTRACTED_PROVIDER || r.costCents > cost) throw Error("provider_contract");
   } catch {
     // A provider may already have charged. Keep the reservation until expiry,
     // even on a timeout. Fall back to another permitted route on re-evaluation.
@@ -180,9 +186,15 @@ async function enrich(db: PoolClient, c: any, j: any, request: typeof bfRequest)
   return "done";
 }
 
-async function execute(db: PoolClient, j: any, request: typeof bfRequest, send: typeof deliverGraphEmail) {
-  const c = (await db.query(prospectSql + " WHERE c.id=$2 FOR UPDATE OF c", [j.payload.member ?? null, j.contact_id]))
-    .rows[0];
+async function execute(
+  db: PoolClient,
+  j: any,
+  request: ProviderRequest | undefined,
+  send: typeof deliverGraphEmail,
+) {
+  const c = (
+    await db.query(prospectSql + " WHERE c.id=$2 FOR UPDATE OF c", [j.payload.member ?? null, j.contact_id])
+  ).rows[0];
   if (!c || c.company_id !== j.company_id || !live()) return "cancelled";
   if (j.channel === "graph") {
     const enrollment = (
@@ -205,7 +217,7 @@ async function execute(db: PoolClient, j: any, request: typeof bfRequest, send: 
     await send({ ...c, sender_name: enrollment.assigned_name }, node.subject, node.text, j.id, j.owner_id);
     if (!(await markStep(db, j.payload.member, "sent", j.owner_id, null))) throw Error("ownership_changed");
   } else {
-    const decision = await decide(db, c);
+    const decision = await decide(db, c, request);
     if (
       decision.path !== j.channel ||
       c.owner_id !== j.owner_id ||
@@ -221,8 +233,8 @@ async function execute(db: PoolClient, j: any, request: typeof bfRequest, send: 
       );
       if (!inserted.rowCount) return "cancelled";
     } else if (j.channel === "linkedin") return "manual";
-    else if (j.channel === "enrich") return enrich(db, c, j, request);
-    else if (j.channel === "ads") await request("ads", j.id, c.id);
+    else if (request && j.channel === "enrich") return enrich(db, c, j, request);
+    else if (request && j.channel === "ads") await request("ads", j.id, c.id);
     else return "cancelled";
   }
   await appendActivity(db, {
@@ -240,7 +252,7 @@ async function execute(db: PoolClient, j: any, request: typeof bfRequest, send: 
   return "done";
 }
 
-export async function drainOne(p: Pool, request = bfRequest, send = deliverGraphEmail, now = new Date()) {
+export async function drainOne(p: Pool, request?: ProviderRequest, send = deliverGraphEmail, now = new Date()) {
   if (!live()) return false;
   const j = (
     await p.query(

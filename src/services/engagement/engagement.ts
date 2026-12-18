@@ -35,12 +35,12 @@ const DUE_HOURS: Record<string, number> = { replied: 24, booked: 24, clicked: 48
 
 const ANSWERED = `e.responded_at IS NOT NULL AND e.replied_at IS NOT NULL AND e.responded_at >= COALESCE(e.last_reply_at, e.replied_at)`;
 export const STAGE_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN 'lost' WHEN e.signed_up_at IS NOT NULL THEN 'signed_up'
-  WHEN e.demo_at IS NOT NULL THEN 'demo' WHEN e.booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN 'initial_call'
+  WHEN e.demo_at IS NOT NULL THEN 'demo' WHEN e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN 'initial_call'
   WHEN ${ANSWERED} AND e.responded_at < now() - interval '${FOLLOW_UP_DAYS} days' THEN 'follow_up'
   WHEN ${ANSWERED} THEN 'responded' WHEN e.replied_at IS NOT NULL THEN 'replied'
   WHEN e.clicked_at IS NOT NULL THEN 'clicked' WHEN e.opened_at IS NOT NULL THEN 'opened' ELSE 'emailed' END`;
-const STAGE_AT_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN e.lost_at WHEN e.signed_up_at IS NOT NULL THEN e.signed_up_at
-  WHEN e.demo_at IS NOT NULL THEN e.demo_at WHEN e.booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN COALESCE(e.booked_at, e.met_at)
+export const STAGE_AT_SQL = `CASE WHEN e.lost_at IS NOT NULL THEN e.lost_at WHEN e.signed_up_at IS NOT NULL THEN e.signed_up_at
+  WHEN e.demo_at IS NOT NULL THEN e.demo_at WHEN e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL THEN COALESCE(e.booked_at, e.met_at, e.bf_booked_at)
   WHEN ${ANSWERED} THEN e.responded_at WHEN e.replied_at IS NOT NULL THEN COALESCE(e.last_reply_at, e.replied_at)
   WHEN e.clicked_at IS NOT NULL THEN e.clicked_at WHEN e.opened_at IS NOT NULL THEN e.opened_at ELSE e.sent_at END`;
 
@@ -269,8 +269,8 @@ export async function createFollowUpTasks(db: Db, task: (owner: string, title: s
 }
 
 const CARD_SQL = `e.contact_id, e.stage, e.stage_at, e.flow_id, f.name AS flow_name, e.reply_kind, e.reply_subject, e.reply_snippet,
-  e.owner_user_id, e.owner_name, e.follow_up_due_at, e.follow_up_reason, e.meeting_at, e.meeting_outcome, e.sent_at, e.opened_at,
-  e.clicked_at, e.replied_at, e.booked_at, e.met_at, e.signed_up_at, e.lost_at, c.full_name, c.organization_name, c.email, c.phone_e164,
+  e.owner_user_id, e.owner_name, e.follow_up_due_at, e.follow_up_reason, coalesce(e.meeting_at,e.bf_meeting_at) AS meeting_at, e.meeting_outcome, e.sent_at, e.opened_at,
+  e.clicked_at, e.replied_at, coalesce(e.booked_at,e.bf_booked_at) AS booked_at, e.met_at, e.signed_up_at, e.lost_at, c.full_name, c.organization_name, c.email, c.phone_e164,
   e.last_reply_at, e.responded_at, e.replied_key, e.demo_at, e.lost_reason, coalesce(mk.keys, '{}') AS sent_keys`;
 // BI_SERVER_PIPELINE_v1 - every flow email the contact has been sent (e1..n4 = the four first emails, o1/o2 = after an open,
 // c1 = after a click), across their flows.
@@ -315,7 +315,7 @@ export async function funnel(db: Db, since?: Date | null) {
   // BI_SERVER_PIPELINE_v1 - "reached" counts: how many got to each stage or past it.
   const cols = `count(*)::int AS sent, count(e.opened_at)::int AS opened, count(e.clicked_at)::int AS clicked, count(e.replied_at)::int AS replied,
     count(*) FILTER (WHERE e.responded_at IS NOT NULL AND e.replied_at IS NOT NULL)::int AS responded,
-    count(*) FILTER (WHERE e.booked_at IS NOT NULL OR e.met_at IS NOT NULL)::int AS initial_call, count(e.demo_at)::int AS demo,
+    count(*) FILTER (WHERE e.booked_at IS NOT NULL OR e.bf_booked_at IS NOT NULL OR e.met_at IS NOT NULL)::int AS initial_call, count(e.demo_at)::int AS demo,
     count(e.signed_up_at)::int AS signed_up, count(e.lost_at)::int AS lost`;
   const total = await db.query(`SELECT ${cols} FROM bi_engagement e ${w}`, p);
   const byFlow = await db.query(`SELECT e.flow_id, coalesce(f.name, 'No flow') AS name, ${cols} FROM bi_engagement e LEFT JOIN bi_flows f ON f.id = e.flow_id ${w} GROUP BY 1, 2 ORDER BY sent DESC`, p);
@@ -344,7 +344,7 @@ export async function digestFor(db: Db, ownerId: string) {
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'replied')::int AS replies,
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'booked')::int AS bookings,
             count(*) FILTER (WHERE follow_up_due_at IS NOT NULL AND follow_up_reason = 'clicked')::int AS clickers,
-            count(*) FILTER (WHERE meeting_at::date = (now() AT TIME ZONE 'America/Edmonton')::date)::int AS meetings_today
+            count(*) FILTER (WHERE coalesce(meeting_at,bf_meeting_at)::date = (now() AT TIME ZONE 'America/Edmonton')::date)::int AS meetings_today
        FROM bi_engagement WHERE owner_user_id = $1`, [ownerId]);
   const top = await db.query(
     `SELECT c.full_name, c.organization_name, e.follow_up_reason, e.reply_kind, e.follow_up_due_at

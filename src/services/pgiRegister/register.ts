@@ -174,7 +174,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
   const ids = firms.rows.map((f) => f.company_id);
   const people = await db.query(
     `SELECT c.company_id::text, c.full_name, c.title, c.email, e.sent_at, e.opened_at, e.clicked_at, e.replied_at,
-            least(e.booked_at, e.met_at) AS call_at, e.demo_at, i.opened_at AS intake_opened, i.submitted_at AS intake_sent
+            least(e.booked_at,e.bf_booked_at,e.met_at) AS call_at, e.demo_at, i.opened_at AS intake_opened, i.submitted_at AS intake_sent
        FROM bi_contacts c
        LEFT JOIN bi_engagement e ON e.contact_id = c.id
        LEFT JOIN bi_partner_intakes i ON i.contact_id = c.id
@@ -324,7 +324,7 @@ export async function repContacts(db: Db, repId?: string | null): Promise<RepCon
   const r = await db.query(
     `SELECT f.id::text, f.rep_id::text, fr.full_name AS rep_name, f.audience, f.full_name, coalesce(nullif(f.company_name, ''), co.legal_name) AS company_name,
             f.title, f.email, f.phone_e164, f.source, f.created_at, coalesce(e.sent_at, f.email_sent_at) AS emailed,
-            coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at, e.met_at) AS call_at,
+            coalesce(e.opened_at, f.email_opened_at) AS opened, e.clicked_at, e.replied_at, least(e.booked_at,e.bf_booked_at,e.met_at) AS call_at,
             i.opened_at AS intake_opened, i.submitted_at AS intake_sent, pr.registered_at, pr.rep_id::text AS register_rep,
             f.rep_stage, f.rep_stage_at
        FROM bi_field_contacts f

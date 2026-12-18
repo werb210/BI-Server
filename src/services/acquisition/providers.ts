@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { dedicatedServiceSecret, signServiceTokenForBf } from "../../platform/serviceTokens";
-import { list, live } from "./policy";
+import { list } from "./policy";
 
 // Optional capabilities. There is no LinkedIn login, browser automation or
 // implied inbox access. Authorisation is per capability and BI account.
@@ -14,6 +13,8 @@ export interface LinkedInProvider {
   ): Promise<void>;
 }
 export function canUse(provider: LinkedInProvider | undefined, account: string, capability: Capability) {
+  // Personal execution is closed even if legacy grants remain configured.
+  if (capability === "invite" || capability === "message") return false;
   return (
     !!provider &&
     provider.account === account &&
@@ -22,44 +23,26 @@ export function canUse(provider: LinkedInProvider | undefined, account: string, 
   );
 }
 
+export const bfCapabilities = Object.freeze({
+  personalLinkedIn: false,
+  enrichment: false,
+  contactAdvertising: false,
+  advertising: "bf_staff_only",
+  feed: "pgi/v1",
+});
+
 export const enrichmentResult = z.strictObject({
   provider: z.string(),
   email: z.email().nullable(),
   verifiedBusiness: z.boolean(),
   costCents: z.int().nonnegative(),
 });
-export function configured(channel: "ads" | "enrich") {
-  return (
-    !!dedicatedServiceSecret() &&
-    !!process.env.BF_SERVER_URL &&
-    (channel === "ads" ? !!process.env.PGI_BF_AD_AUDIENCE : !!process.env.PGI_CONTRACTED_PROVIDER)
-  );
-}
-export async function bfRequest(channel: "ads" | "enrich", jobId: string, contactId: string, maxCostCents?: number) {
-  if (!live() || !configured(channel)) throw Error("integration_disabled");
-  const url = new URL("/api/service/bi/pgi/v1/" + channel, process.env.BF_SERVER_URL);
-  if (url.protocol !== "https:" || url.username || url.password) throw Error("invalid_service_url");
-  const response = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(10000),
-    headers: {
-      "Content-Type": "application/json",
-      "X-Silo": "BI",
-      "Idempotency-Key": jobId,
-      Authorization: "Bearer " + signServiceTokenForBf({ scope: "bi:pgi:" + channel, silo: "BI" }, "60s"),
-    },
-    body: JSON.stringify({
-      contactId,
-      ...(channel === "ads"
-        ? { audience: process.env.PGI_BF_AD_AUDIENCE }
-        : { provider: process.env.PGI_CONTRACTED_PROVIDER, maxCostCents }),
-    }),
-  });
-  if (!response.ok) throw Error("provider_failed");
-  if (channel === "ads") return null;
-  const result = enrichmentResult.parse(await response.json());
-  if (result.provider !== process.env.PGI_CONTRACTED_PROVIDER || result.costCents > maxCostCents!)
-    throw Error("provider_contract");
-  return result;
-}
+
+// For explicitly provided contracted adapters only. BF #3653 provides neither
+// operation. No URL, grant or environment variable can activate one.
+export type ProviderRequest = (
+  channel: "ads" | "enrich",
+  jobId: string,
+  contactId: string,
+  maxCostCents?: number,
+) => Promise<z.infer<typeof enrichmentResult> | null>;

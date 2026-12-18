@@ -188,8 +188,8 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI acquisition on synthetic firms",
     vi.stubEnv("PGI_LOOKUP_CENTS", "3");
     vi.stubEnv("PGI_CONTRACTED_PROVIDER", "approved");
     await rows("UPDATE bi_contacts SET email=NULL,email_status='unknown' WHERE id=$1", [contactId]);
-    await transaction(pool, (db) => evaluate(db, false));
     const lookup = vi.fn(async () => ({ provider: "approved", verifiedBusiness: false, email: null, costCents: 3 }));
+    await transaction(pool, (db) => evaluate(db, false, lookup));
     await drainOne(pool, lookup);
     expect(await rows("SELECT result FROM bi_pgi_enrichment")).toEqual([{ result: "unavailable" }]);
     expect((await acquisitionTick(pool))[0].path).toBe("linkedin");
@@ -280,10 +280,10 @@ describe.skipIf(!process.env.DATABASE_URL)("PGI acquisition on synthetic firms",
     vi.stubEnv("BF_SERVER_URL", "https://bf.test");
     vi.stubEnv("PGI_BF_AD_AUDIENCE", "approved");
     await rows(`UPDATE bi_contacts SET custom_fields='{"pgi_consent":{"ads":true}}' WHERE id=$1`, [contactId]);
-    await transaction(pool, (db) => evaluate(db, false));
     const request = vi.fn(async () => {
       throw Error("offline");
     });
+    await transaction(pool, (db) => evaluate(db, false, request));
     vi.stubEnv("PGI_PAUSED", "true");
     expect(await drainOne(pool, request)).toBe(false);
     vi.stubEnv("PGI_PAUSED", "false");
