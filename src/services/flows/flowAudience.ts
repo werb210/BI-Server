@@ -1,6 +1,7 @@
 // BI_SERVER_FLOWS_AUTO_ADD_v1 - who a flow is for, and adding them. A running flow now picks up new matching people on its
 // own (the flow worker calls addRunningAudiences every hour), so nobody has to press "Add the people" after each import.
 import { SEND_BLOCK_REASONS } from "../biEmailAudience";
+import { ROLE_ADDRESS_SQL } from "./autoReplies"; // BI_SERVER_AUTO_REPLY_RULES_v1
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }> };
 
 const US_SQL = `(lower(btrim(coalesce(c.country, ''))) IN ('us', 'usa', 'united states', 'united states of america')
@@ -12,6 +13,7 @@ export function audienceSql(market: string): string {
     FROM bi_contacts c
    WHERE c.email IS NOT NULL AND position('@' in c.email) > 1
      AND COALESCE(c.outreach_excluded, false) = false
+     AND NOT (${ROLE_ADDRESS_SQL("c.email")}) -- BI_SERVER_AUTO_REPLY_RULES_v1 - shared inboxes get no flow emails
      -- BI_SERVER_REP_STAGES_v1 - a rep (Tony) is doing the outreach to this person himself.
      AND NOT ('rep_managed' = ANY(coalesce(c.tags, '{}')))
      AND EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE $1 || '%'
