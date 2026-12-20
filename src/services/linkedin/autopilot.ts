@@ -29,6 +29,16 @@ async function logEvent(db: Db, e: { contactId: string | null; enrollmentId?: st
     `INSERT INTO bi_li_events (contact_id, enrollment_id, user_id, kind, at, external_id, detail)
      VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb) ON CONFLICT DO NOTHING`,
     [e.contactId, e.enrollmentId ?? null, e.userId ?? null, e.kind, e.at ?? new Date(), e.externalId ?? null, JSON.stringify(e.detail ?? {})]);
+  // On the contact's CRM timeline too.
+  const words: Record<string, string> = { visit: "LinkedIn: viewed their profile", invite: "LinkedIn: invitation sent", accepted: "LinkedIn: accepted our invitation",
+    message: "LinkedIn: message sent", video: "LinkedIn: video message sent", inmail: "LinkedIn: InMail sent", read: "LinkedIn: read our message", replied: "LinkedIn: replied" };
+  if (e.contactId && words[e.kind]) {
+    const text = e.detail?.text ? `${words[e.kind]}: "${String(e.detail.text).slice(0, 300)}"` : words[e.kind];
+    await db.query(
+      `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+       VALUES (gen_random_uuid(), $1::uuid, $2, 'LinkedIn (Unipile)', 'linkedin', $3, $4, $5::jsonb)`,
+      [e.contactId, e.userId ?? null, e.kind, text, JSON.stringify(e.detail ?? {})]);
+  }
 }
 
 /** The person's LinkedIn id (ACo...), looked up once from their profile link and kept on the contact. */
