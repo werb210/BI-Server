@@ -41,6 +41,7 @@ describe("PGI LinkedIn invite list", () => {
   it("refuses a note over 200 characters and fills wording", async () => {
     await expect(saveConnectWording(fakeDb({}), { note: "x".repeat(201) }, null)).rejects.toThrow(/200/);
     expect(fillWording("Hi {first_name} at {company}", { name: "Jane Doe" })).toBe("Hi Jane at your organization");
+    expect(fillWording("Book: {booking_link} or {my_booking_link}", { name: "Jane", my_name: "Andrew Polturak" })).toBe("Book: https://boreal.financial/book-pgi or https://boreal.financial/book-andrew"); // BI_SERVER_LI_BOOKING_LINK_v1
     expect(openUrlFor({ name: "Dan Lanchoney", company: "Drladvisory", email: "d@drladvisory.com" })).toMatch(/keywords=Dan%20Lanchoney$/);
     // LINKEDIN_SEARCH_SHORT_COMPANY_v1
     expect(openUrlFor({ name: "Samantha McDavid", company: "Kentucky Farmers Bank Corporation" })).toMatch(/keywords=Samantha%20McDavid%20Kentucky%20Farmers$/);

@@ -55,10 +55,19 @@ export function openUrlFor(c: { linkedin_url?: string | null; name?: string | nu
   return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(q)}`;
 }
 
+export const PGI_BOOKING_URL = "https://boreal.financial/book-pgi";
+export function myBookingUrl(myName?: string | null): string {
+  const first = String(myName ?? "").trim().split(/\s+/)[0]?.toLowerCase().replace(/[^a-z0-9]/g, "") ?? "";
+  return first ? `https://boreal.financial/book-${first}` : PGI_BOOKING_URL;
+}
 export function fillWording(text: string, v: { first_name?: string | null; name?: string | null; company?: string | null; my_name?: string | null }): string {
   const first = String(v.first_name ?? "").trim() || String(v.name ?? "").trim().split(/\s+/)[0] || "there";
   return text.replace(/\{first_name\}/g, first).replace(/\{company\}/g, String(v.company ?? "").trim() || "your organization")
-    .replace(/\{my_name\}/g, String(v.my_name ?? "").trim()).trim();
+    .replace(/\{my_name\}/g, String(v.my_name ?? "").trim())
+    // BI_SERVER_LI_BOOKING_LINK_v1 (Todd 2026-12-20) - {booking_link}: the PGI team page (whoever is free takes it);
+    // {my_booking_link}: the sender's own page, boreal.financial/book-<first name>.
+    .replace(/\{booking_link\}/g, PGI_BOOKING_URL)
+    .replace(/\{my_booking_link\}/g, myBookingUrl(v.my_name)).trim();
 }
 
 export async function connectWording(db: Db): Promise<{ note: string; message: string }> {
