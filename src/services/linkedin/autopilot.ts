@@ -284,7 +284,11 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
       if (start) {
         await db.query(
           `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source, assigned_to, assigned_name)
-           SELECT $1::uuid, x, 0, $2, now(), 'sales_navigator', $4, $5 FROM unnest($3::uuid[]) x
+           -- With a team on the sequence, people are left unclaimed so each sender takes their share.
+           SELECT $1::uuid, x, 0, $2, now(), 'sales_navigator',
+                  CASE WHEN jsonb_array_length(coalesce((SELECT team FROM bi_li_sequences WHERE id = $1::uuid), '[]'::jsonb)) > 1 THEN NULL ELSE $4 END,
+                  CASE WHEN jsonb_array_length(coalesce((SELECT team FROM bi_li_sequences WHERE id = $1::uuid), '[]'::jsonb)) > 1 THEN NULL ELSE $5 END
+             FROM unnest($3::uuid[]) x
             WHERE NOT EXISTS (SELECT 1 FROM bi_li_enrollments e WHERE e.contact_id = x AND e.status IN ('active', 'engaged'))
            ON CONFLICT (sequence_id, contact_id) DO NOTHING`, [input.sequenceId, start, toLinkedIn, input.userId, input.userName]);
       }
