@@ -205,7 +205,10 @@ app.use(pgiWebhookRoutes);
 // SendGrid cannot authenticate; the ECDSA signature is the auth.
 app.use(biSendgridWebhookRoutes);
 app.use(biUnipileWebhookRouter); // BI_SERVER_UNIPILE_v1 - raw body for the Unipile signature, before express.json
-app.use(express.json({ limit: "10mb" }));
+// BI_SERVER_UNIPILE_v1 - video uploads for LinkedIn video messages are up to 20 MB (about 27 MB as base64).
+const jsonDefault = express.json({ limit: "10mb" });
+const jsonVideo = express.json({ limit: "30mb" });
+app.use((req, res, next) => (req.method === "POST" && req.path === "/api/v1/bi/unipile/videos" ? jsonVideo : jsonDefault)(req, res, next));
 app.use(limiter);
 app.use(helmet());
 app.use(compression());
