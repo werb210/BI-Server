@@ -17,6 +17,7 @@ import { createTask } from "./marketingWorker";
 import { addRunningAudiences } from "../services/flows/flowAudience"; // BI_SERVER_FLOWS_AUTO_ADD_v1
 import { intakeToken, intakeUrl, syncRegister } from "../services/pgiRegister/register"; // BI_SERVER_PGI_REGISTER_v1
 import { recordReply } from "../services/engagement/engagement"; // BI_SERVER_ENGAGEMENT_v1
+import { isHelpDeskReply, isRoleAddress, resumeAt, returnDate } from "../services/flows/autoReplies"; // BI_SERVER_AUTO_REPLY_RULES_v1
 
 type Db = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 export type FlowDeps = {
@@ -72,9 +73,19 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
     out.mailboxes[b.mailbox] = res.connected;
     for (const rep of res.replies) {
       if (rep.auto_reply) await addReferrals(db, rep);
+      // BI_SERVER_AUTO_REPLY_RULES_v1 - a help desk answering with a ticket is taken out of every flow.
+      if (rep.auto_reply && !rep.left && isHelpDeskReply(rep)) {
+        out.stopped += await stopAddress(db, rep.from, "help_desk", "Their address is a help desk (each email opened a ticket), so it is taken out of the email flows.");
+        continue;
+      }
       // An out-of-office reply is not an answer: the person is only away, so their emails carry on. A real reply, or an
       // automatic one saying they have left, stops them.
-      if (rep.auto_reply && !rep.left) continue;
+      if (rep.auto_reply && !rep.left) {
+        // BI_SERVER_AUTO_REPLY_RULES_v1 - with a return date, nothing more is sent until the weekday after it.
+        const back = returnDate(`${rep.subject ?? ""} ${rep.snippet ?? ""}`, now);
+        if (back && back.getTime() > now.getTime() && back.getTime() < now.getTime() + 120 * 86_400_000) await pauseAddress(db, rep.from, resumeAt(back));
+        continue;
+      }
       const r = await db.query(
         `UPDATE bi_flow_members m SET status = 'stopped', stop_reason = 'replied', next_key = NULL, next_at = NULL, updated_at = now()
            FROM bi_flows f
@@ -101,6 +112,36 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
     }
   }
   return out;
+}
+/** BI_SERVER_AUTO_REPLY_RULES_v1 - stop every running flow email to one address, with a note on the contact. */
+export async function stopAddress(db: Db, email: string, reason: string, note: string): Promise<number> {
+  const r = await db.query(
+    `UPDATE bi_flow_members SET status = 'stopped', stop_reason = $2, next_key = NULL, next_at = NULL, updated_at = now()
+      WHERE lower(email) = lower($1) AND status IN ('active', 'done') RETURNING contact_id`, [email, reason]);
+  const ids = [...new Set(r.rows.map((x: any) => x.contact_id).filter(Boolean))];
+  for (const id of ids) {
+    await db.query(
+      `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+       VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', $2, $3, '{}'::jsonb)`, [id, reason, note],
+    ).catch((err: unknown) => logger.warn({ err: (err as Error)?.message }, "flow.worker.stop_note_failed"));
+  }
+  return r.rows.length;
+}
+/** BI_SERVER_AUTO_REPLY_RULES_v1 - hold someone's next flow email until they are back (never brings one forward). */
+export async function pauseAddress(db: Db, email: string, until: Date): Promise<number> {
+  const r = await db.query(
+    `UPDATE bi_flow_members SET next_at = $2, updated_at = now()
+      WHERE lower(email) = lower($1) AND status = 'active' AND next_key IS NOT NULL AND next_at < $2 RETURNING contact_id`, [email, until]);
+  const ids = [...new Set(r.rows.map((x: any) => x.contact_id).filter(Boolean))];
+  const when = until.toLocaleDateString("en-CA", { timeZone: "America/Regina", year: "numeric", month: "short", day: "numeric" });
+  for (const id of ids) {
+    await db.query(
+      `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+       VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', 'paused', $2, '{}'::jsonb)`,
+      [id, `Out of office: their flow emails are paused until ${when}.`],
+    ).catch((err: unknown) => logger.warn({ err: (err as Error)?.message }, "flow.worker.pause_note_failed"));
+  }
+  return r.rows.length;
 }
 /** BF_SERVER_REPLY_STOP_UNSUBSCRIBE_v1 - put the address on the Boreal Risk Management email suppression list (which
  *  every audience and flow already leaves out) and note it on the contact. */
@@ -351,6 +392,8 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
     const round = Number(row.round ?? 1);
     const to = String((round >= 2 ? row.email : row.contact_email) ?? "").trim();
     if (!to || !to.includes("@")) { await stop(row.id, "no_email"); continue; }
+    // BI_SERVER_AUTO_REPLY_RULES_v1 - shared inboxes (lending@, info@ ...) stay in the CRM but get no flow emails.
+    if (isRoleAddress(to)) { await stop(row.id, "shared_inbox"); continue; }
     // BI_SERVER_REP_STAGES_v1 - a rep took this person over: Boreal stops writing to them.
     if (Array.isArray(row.contact_tags) && row.contact_tags.includes("rep_managed")) { await stop(row.id, "rep_managed"); continue; }
     if (await suppressed(db, row.contact_id, to)) { await stop(row.id, "unsubscribed_or_bounced"); continue; }
