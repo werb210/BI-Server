@@ -245,6 +245,7 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
   const toLinkedIn: string[] = [];
   try {
     for (let offset = 0; offset < max; offset += 50) {
+      if (offset > 0) await new Promise((res) => setTimeout(res, 6500)); // Unipile allows about 10 requests a minute per route
       const page = await salesNavigatorSearch(input.accountId, input.url, offset, 50);
       if (!page.items.length) break;
       for (const u of page.items) {

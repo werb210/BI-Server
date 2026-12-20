@@ -18,15 +18,24 @@ async function call<T = any>(method: string, path: string, body?: unknown, query
   const key = (process.env.UNIPILE_API_KEY || "").trim();
   if (!key) throw new UnipileError(0, "Unipile is not connected (UNIPILE_API_KEY is not set).");
   const qs = query ? Object.entries(query).filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join("&") : "";
-  const r = await fetchImpl(`${UNIPILE_BASE}${path}${qs ? `?${qs}` : ""}`, {
-    method,
-    headers: { "X-API-KEY": key, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(60_000),
-  });
-  const text = await r.text();
-  let j: any = null;
-  try { j = text ? JSON.parse(text) : null; } catch { j = { raw: text.slice(0, 500) }; }
+  // BI_SERVER_UNIPILE_RATE_LIMIT_v1 (2026-12-20) - Unipile allows about 10 requests at a time and answers 429
+  // "Retry in N seconds" past that. A 429 was not carried out, so waiting and sending again is safe.
+  let r!: Response; let text = ""; let j: any = null;
+  for (let attempt = 0; ; attempt++) {
+    r = await fetchImpl(`${UNIPILE_BASE}${path}${qs ? `?${qs}` : ""}`, {
+      method,
+      headers: { "X-API-KEY": key, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(60_000),
+    });
+    text = await r.text();
+    j = null;
+    try { j = text ? JSON.parse(text) : null; } catch { j = { raw: text.slice(0, 500) }; }
+    if (r.status !== 429 || attempt >= 6) break;
+    const said = Number(String(j?.detail ?? j?.message ?? "").match(/(\d+)\s*second/i)?.[1] ?? r.headers?.get?.("retry-after") ?? NaN);
+    const waitMs = Math.min(60_000, (Number.isFinite(said) && said > 0 ? said : 3 * (attempt + 1)) * 1000 + 500);
+    await new Promise((res) => setTimeout(res, waitMs));
+  }
   if (!r.ok) throw new UnipileError(r.status, String(j?.detail ?? j?.message ?? j?.title ?? j?.error ?? `Unipile ${r.status}`).slice(0, 300));
   return j as T;
 }
