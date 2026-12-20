@@ -122,17 +122,24 @@ biLinkedInConnectRouter.put("/linkedin-connect/me", wrapSeq(async (req, res) => 
 }));
 // Team: Todd and Andrew both join a sequence; each person in it is then worked by one of them only.
 biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/team", wrapSeq(async (req, res) => {
-  const id = String(req.params.id), uid = userKey(req);
+  // BI_SERVER_LI_TEAM_FOR_STAFF_v1 (Todd 2026-12-20) - an admin can add or remove another staff member.
+  const forUser = String(req.body?.for_user_id ?? "").trim();
+  if (forUser && String((req as any).user?.role ?? "").toLowerCase() !== "admin") return res.status(403).json({ ok: false, error: "admin_only" });
+  if (forUser && !UUID.test(forUser)) return res.status(400).json({ ok: false, error: "bad_user" });
+  const id = String(req.params.id), uid = forUser || userKey(req);
   if (!UUID.test(id) || !uid) return res.status(404).json({ ok: false, error: "not_found" });
   const join = req.body?.join !== false;
+  const memberName = forUser ? (String(req.body?.for_user_name ?? "").trim().slice(0, 120) || null) : (await myProfile(pool as any, me(req))).name;
   const r = await pool.query(
     `UPDATE bi_li_sequences SET team = CASE WHEN $3 THEN
               (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) || jsonb_build_array(jsonb_build_object('id', $2::text, 'name', $4::text))
             ELSE (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM jsonb_array_elements(team) t WHERE t->>'id' <> $2) END,
-            updated_at = now() WHERE id = $1::uuid RETURNING team`, [id, uid, join, (await myProfile(pool as any, me(req))).name]);
+            updated_at = now() WHERE id = $1::uuid RETURNING team`, [id, uid, join, memberName]);
   if (!r.rowCount) return res.status(404).json({ ok: false, error: "not_found" });
   // Leaving hands back the people not yet invited, so the rest of the team picks them up.
   if (!join) await pool.query(`UPDATE bi_li_enrollments SET assigned_to = NULL, assigned_name = NULL WHERE sequence_id = $1::uuid AND assigned_to = $2 AND step = 0`, [id, uid]);
+  // Joining shares out the people nobody has touched yet, so the new member gets their half straight away.
+  if (join) await pool.query(`UPDATE bi_li_enrollments SET assigned_to = NULL, assigned_name = NULL WHERE sequence_id = $1::uuid AND status = 'active' AND step = 0`, [id]);
   res.json({ ok: true, data: { team: r.rows[0].team } });
 }));
 biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/enroll", wrapSeq(async (req, res) => {
