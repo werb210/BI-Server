@@ -61,7 +61,7 @@ biUnipileRouter.put("/unipile/my-account", async (req, res) => {
   await pool.query(
     `INSERT INTO bi_li_unipile_accounts (user_id, user_name, account_id, own_provider_id) VALUES ($1, $2, $3, $4)
      ON CONFLICT (user_id) DO UPDATE SET user_name = EXCLUDED.user_name, account_id = EXCLUDED.account_id, own_provider_id = coalesce(EXCLUDED.own_provider_id, bi_li_unipile_accounts.own_provider_id), enabled = true, updated_at = now()`,
-    [me, myName(req), accountId, own]);
+    [me, (String(req.body?.user_name ?? "").trim().slice(0, 120) || myName(req)), accountId, own]); // BI_SERVER_UNIPILE_NAME_v1 - the portal sends the name
   res.json({ ok: true, data: { account_id: accountId, checked: !!own } });
 });
 
