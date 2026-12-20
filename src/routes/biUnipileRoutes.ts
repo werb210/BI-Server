@@ -85,7 +85,7 @@ biUnipileRouter.post("/unipile/intake", async (req, res) => {
   const tags = (Array.isArray(req.body?.tags) && req.body.tags.length ? req.body.tags : ["lender"]).map((t: unknown) => String(t).trim().toLowerCase()).filter(Boolean).slice(0, 10);
   const id = (await pool.query(`INSERT INTO bi_li_intakes (url, sequence_id, user_id) VALUES ($1, $2::uuid, $3) RETURNING id::text`, [url, sequenceId, me])).rows[0].id;
   res.status(202).json({ ok: true, data: { id } });
-  void runIntake(pool as any, { intakeId: id, url, sequenceId, accountId: acc.account_id, userId: me!, userName: myName(req), tags, max: Number(req.body?.max) || 1000 })
+  void runIntake(pool as any, { intakeId: id, url, sequenceId, accountId: acc.account_id, userId: me!, userName: myName(req), tags, max: Number(req.body?.max) || 2500 })
     .catch((err) => logger.warn({ err: (err as Error)?.message }, "unipile.intake_failed"));
 });
 
