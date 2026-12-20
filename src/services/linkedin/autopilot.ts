@@ -12,7 +12,7 @@ import { recordReply } from "../engagement/engagement";
 import { markAccepted, markStep, session, type Me } from "./sequences";
 import { graphOf } from "./sequences";
 import { setLinkedInStatus } from "./connectQueue";
-import { getProfile, publicIdFromUrl, salesNavigatorSearch, sendInvitation, sendMessage, unipileConfigured, UnipileError, type LiUser } from "./unipile";
+import { getProfile, publicIdFromUrl, salesNavigatorSearch, searchPeople, sendInvitation, sendMessage, unipileConfigured, UnipileError, type LiUser } from "./unipile";
 
 export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 export type TaskFn = (assigneeUserId: string, title: string, notes: string) => Promise<{ ok: boolean; error?: string }>;
@@ -41,12 +41,37 @@ async function logEvent(db: Db, e: { contactId: string | null; enrollmentId?: st
   }
 }
 
-/** The person's LinkedIn id (ACo...), looked up once from their profile link and kept on the contact. */
+const norm = (v: unknown) => String(v ?? "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+/** BI_SERVER_UNIPILE_LOOKUP_v1 - a search result is the person only if their first and last names both match, and,
+ *  when we know their firm, the firm name shares a word with their current job. */
+export function sameperson(u: LiUser, c: { first_name?: string | null; last_name?: string | null; full_name?: string | null; company?: string | null }): boolean {
+  const parts = norm(c.full_name).split(" ").filter(Boolean);
+  const first = norm(c.first_name) || parts[0] || "", last = norm(c.last_name) || parts[parts.length - 1] || "";
+  const name = norm(u.display_name);
+  if (!first || !last || !name.includes(first) || !name.includes(last)) return false;
+  const firm = norm(c.company).split(" ").filter((w) => w.length > 3 && !["bank", "credit", "union", "financial", "capital", "group", "company", "corporation", "national"].includes(w));
+  if (!firm.length) return true;
+  const jobs = norm([u.headline, ...(u.work_experience ?? []).map((w) => w.company?.name)].join(" "));
+  return firm.some((w) => jobs.includes(w));
+}
+
+/** The person's LinkedIn id (ACo...), looked up once and kept on the contact: from their profile link, or (with no
+ *  link) by searching LinkedIn for their name and firm. */
 async function providerIdFor(db: Db, accountId: string, contactId: string): Promise<string | null> {
-  const c = (await db.query(`SELECT linkedin_provider_id, linkedin_url FROM bi_contacts WHERE id = $1::uuid`, [contactId])).rows[0];
+  const c = (await db.query(
+    `SELECT c.linkedin_provider_id, c.linkedin_url, c.full_name, c.first_name, c.last_name,
+            coalesce(nullif(co.operating_name, ''), co.legal_name, c.organization_name) AS company
+       FROM bi_contacts c LEFT JOIN bi_companies co ON co.id = c.company_id WHERE c.id = $1::uuid`, [contactId])).rows[0];
   if (c?.linkedin_provider_id) return c.linkedin_provider_id;
   const pub = publicIdFromUrl(c?.linkedin_url);
-  if (!pub) return null;
+  if (!pub) {
+    if (!c?.full_name) return null;
+    const found = (await searchPeople(accountId, [c.full_name, c.company].filter(Boolean).join(" "), 5)).find((u) => u?.id && sameperson(u, c));
+    if (!found) return null;
+    const link = found.profile_url || (found.public_identifier ? `https://www.linkedin.com/in/${found.public_identifier}` : null);
+    await db.query(`UPDATE bi_contacts SET linkedin_provider_id = $2, linkedin_url = coalesce(linkedin_url, $3), updated_at = now() WHERE id = $1::uuid`, [contactId, found.id, link]);
+    return found.id;
+  }
   const p = await getProfile(accountId, pub);
   if (!p?.id) return null;
   await db.query(`UPDATE bi_contacts SET linkedin_provider_id = $2 WHERE id = $1::uuid`, [contactId, p.id]);
@@ -165,8 +190,22 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
   }
   if (type === "relation.new") {
     const uid = String(p.id ?? p.user_id ?? p.user?.id ?? "");
-    const cid = await contactByProvider(db, uid);
-    if (!cid) return "no_contact";
+    let cid = await contactByProvider(db, uid);
+    // BI_SERVER_UNIPILE_LOOKUP_v1 - a connection made by hand with someone not in the CRM is added (tagged
+    // linkedin_connection, no lender tag, so no email flow starts until someone tags them).
+    if (!cid && uid) {
+      const u: LiUser = p?.display_name ? p : await getProfile(accountId, uid).catch(() => ({ id: uid } as LiUser));
+      const name = String(u.display_name ?? "").trim();
+      if (!name) return "no_contact";
+      const parts = name.split(/\s+/);
+      const job = (u.work_experience ?? []).find((w) => !w.ended_on) ?? null;
+      const link = u.profile_url || (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null);
+      cid = (await db.query(
+        `INSERT INTO bi_contacts (full_name, first_name, last_name, title, organization_name, linkedin_url, linkedin_provider_id, linkedin_status, linkedin_status_at, tags, source_first, outreach_status, outreach_updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'connected', now(), ARRAY['linkedin_connection']::text[], 'linkedin_connection', 'cold', now()) RETURNING id::text`,
+        [name, parts[0] ?? null, parts.slice(1).join(" ") || null, job?.job_title ?? u.headline ?? null, job?.company?.name ?? null, link, uid])).rows[0]?.id ?? null;
+      if (!cid) return "no_contact";
+    }
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "accepted", externalId: `rel:${uid}:${accountId}` });
     const e = (await db.query(`SELECT id::text FROM bi_li_enrollments WHERE contact_id = $1::uuid AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [cid])).rows[0];
     if (e) await markAccepted(db, e.id, { id: sender.user_id, name: null });

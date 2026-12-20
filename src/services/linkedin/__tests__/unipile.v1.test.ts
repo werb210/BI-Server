@@ -79,3 +79,15 @@ describe("engagement from LinkedIn", () => {
     expect(await engaged(db as any, null, { contactId: C, how: "replied" })).toEqual({ stopped: 0 });
   });
 });
+
+import { sameperson } from "../autopilot";
+describe("BI_SERVER_UNIPILE_LOOKUP_v1 - finding a contact with no LinkedIn link", () => {
+  const c = { first_name: "Jane", last_name: "Doe", full_name: "Jane Doe", company: "Northview Bank" };
+  it("matches name and firm", () => {
+    expect(sameperson({ id: "a", display_name: "Jane Doe, CFA", headline: "VP Lending at Northview Bank" }, c)).toBe(true);
+  });
+  it("rejects another firm or another name", () => {
+    expect(sameperson({ id: "a", display_name: "Jane Doe", headline: "Realtor at Sunrise Homes" }, c)).toBe(false);
+    expect(sameperson({ id: "a", display_name: "Janet Smith", headline: "Northview Bank" }, c)).toBe(false);
+  });
+});
