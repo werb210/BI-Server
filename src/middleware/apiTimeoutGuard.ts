@@ -9,6 +9,7 @@ const API_TIMEOUT_MS = 10000;
 const LONG_ROUTES: Array<[RegExp, number]> = [
   [/^\/api\/v1\/bi\/crm\/list-import/, 180000],
   [/^\/api\/v1\/bi\/crm\/directory-export/, 60000],
+  [/^\/api\/v1\/bi\/unipile\/videos/, 180000], // BI_SERVER_UNIPILE_v1 - a video upload (up to 20 MB) takes longer than 10 s
 ];
 export function timeoutFor(path: string): number {
   for (const [re, ms] of LONG_ROUTES) if (re.test(path)) return ms;
