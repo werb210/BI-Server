@@ -239,7 +239,8 @@ const profileLink = (u: LiUser) => u.profile_url || (u.public_identifier ? `http
 
 /** A Sales Navigator people-search link: every person found is matched to the CRM or added, then routed. */
 export async function runIntake(db: Db, input: { intakeId: string; url: string; sequenceId: string; accountId: string; userId: string; userName: string | null; tags: string[]; max?: number }) {
-  const max = Math.max(1, Math.min(2500, input.max ?? 1000));
+  // Todd 2026-12-20: take the whole search. 2,500 is LinkedIn's own ceiling for one Sales Navigator search.
+  const max = Math.max(1, Math.min(2500, input.max ?? 2500));
   const counts = { found: 0, matched: 0, created: 0, to_email: 0, to_linkedin: 0 };
   const toLinkedIn: string[] = [];
   try {
