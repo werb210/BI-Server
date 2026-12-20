@@ -58,6 +58,11 @@ export function reasonCounts(rows: any[]): Array<[string, number]> {
   return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
+const LI_WORD: Record<string, string> = { visit: "profile viewed", message: "message sent", video: "video message sent", inmail: "InMail sent", read: "read our message", replied: "replied" };
+/** BI_SERVER_UNIPILE_v1 - "2026-12-21 message sent (Jane Doe); 2026-12-22 read our message (Jane Doe)". */
+export function linkedinLine(list: Array<{ at: string; kind: string; person: string | null }> | undefined): string {
+  return (list ?? []).map((x) => `${String(x.at).slice(0, 10)} ${LI_WORD[x.kind] ?? x.kind}${x.person ? ` (${x.person})` : ""}`).join("; ");
+}
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 /** The workbook: "This week" and "All registered", each with the statement on top, frozen headings and filters. */
 export async function registerWorkbook(fresh: any[], all: any[], asOf: string): Promise<Buffer> {
@@ -67,6 +72,7 @@ export async function registerWorkbook(fresh: any[], all: any[], asOf: string): 
   const cols = [
     { h: "Registered", w: 13 }, { h: "Firm", w: 34 }, { h: "Website", w: 30 }, { h: "City", w: 16 }, { h: "State", w: 9 }, { h: "Country", w: 9 },
     { h: "Registered because", w: 30 }, { h: "Contact", w: 24 }, { h: "Title", w: 34 }, { h: "Contact email", w: 30 }, { h: "Stage", w: 14 },
+    { h: "LinkedIn activity", w: 60 }, // BI_SERVER_UNIPILE_v1
   ];
   const add = (name: string, rows: any[]) => {
     const ws = wb.addWorksheet(name, { views: [{ state: "frozen", ySplit: 4 }] });
@@ -84,7 +90,7 @@ export async function registerWorkbook(fresh: any[], all: any[], asOf: string): 
       const p = r.people?.[0] ?? {};
       const row = ws.getRow(5 + i);
       row.values = [new Date(r.registered_at), r.company, r.website ?? "", r.city ?? "", r.region ?? "", r.country ?? "", r.registered_reason ?? "",
-        p.name ?? "", p.title ?? "", p.email ?? "", r.stage ?? ""];
+        p.name ?? "", p.title ?? "", p.email ?? "", r.stage ?? "", linkedinLine(r.linkedin)];
       row.getCell(1).numFmt = "yyyy-mm-dd";
       const url = site(r.website);
       if (url) row.getCell(3).value = { text: String(r.website), hyperlink: url };

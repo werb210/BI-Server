@@ -1,0 +1,81 @@
+// BI_SERVER_UNIPILE_v1
+import crypto from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { publicIdFromUrl, sendMessage, setUnipileFetch, verifySignature } from "../unipile";
+import { engaged, handleWebhook } from "../autopilot";
+
+const sign = (body: string, secret: string, t: number) => `t=${t},v0=${crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
+
+function fakeDb(answers: Array<[RegExp, any[]]>) {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  return {
+    calls,
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      calls.push({ sql, params });
+      const hit = answers.find(([re]) => re.test(sql));
+      return { rows: hit ? hit[1] : [], rowCount: hit ? hit[1].length : 0 };
+    }),
+  };
+}
+
+afterEach(() => { setUnipileFetch(null); delete process.env.UNIPILE_API_KEY; });
+
+describe("Unipile client", () => {
+  it("checks the webhook signature and its age", () => {
+    const now = 1_800_000_000_000, t = now / 1000, body = '{"event":"message.new"}';
+    expect(verifySignature(body, sign(body, "s3cret", t), "s3cret", now)).toBe(true);
+    expect(verifySignature(body + " ", sign(body, "s3cret", t), "s3cret", now)).toBe(false);
+    expect(verifySignature(body, sign(body, "s3cret", t - 400), "s3cret", now)).toBe(false);
+    expect(verifySignature(body, undefined, "s3cret", now)).toBe(false);
+  });
+  it("reads the public id from a profile link", () => {
+    expect(publicIdFromUrl("https://www.linkedin.com/in/jane-doe-123/")).toBe("jane-doe-123");
+    expect(publicIdFromUrl("https://example.com")).toBeNull();
+  });
+  it("sends a video message as an attachment, and InMail with the LinkedIn flag", async () => {
+    process.env.UNIPILE_API_KEY = "k";
+    const f = vi.fn(async () => new Response(JSON.stringify({ chat_id: "c1" }), { status: 201 }));
+    setUnipileFetch(f as any);
+    await sendMessage("acc_1", "ACoX", "Hi", { attachments: [{ content: "AAAA", content_type: "video/mp4", filename: "v.mp4" }] });
+    await sendMessage("acc_1", "ACoX", "Hi", { inmail: true });
+    const [url, init] = (f.mock.calls[0] as any);
+    expect(url).toBe("https://api.unipile.com/v2/acc_1/inboxes/CLASSIC_PRIMARY/chats/send");
+    expect((init as any).headers["X-API-KEY"]).toBe("k");
+    expect(JSON.parse((init as any).body).attachments[0].content_type).toBe("video/mp4");
+    expect(JSON.parse((f.mock.calls[1] as any)[1].body).specifics).toEqual({ linkedin: { classic: { inmail: true } } });
+  });
+});
+
+describe("engagement from LinkedIn", () => {
+  const C = "11111111-1111-4111-8111-111111111111";
+  it("a read receipt is engagement: stops LinkedIn and email, tasks the owner", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/FROM bi_contacts WHERE linkedin_provider_id/, [{ id: C }]],
+      [/UPDATE bi_li_enrollments SET status = 'engaged'/, [{ id: "e1", assigned_to: "todd", sequence_id: "s1" }]],
+      [/SELECT full_name, organization_name/, [{ full_name: "Jane Doe", organization_name: "Acme Bank" }]],
+    ]);
+    const task = vi.fn(async () => ({ ok: true }));
+    const out = await handleWebhook(db as any, task, { event: "message.receipt.read", account_id: "acc_1", payload: { chat_id: "c", message_id: "m", user_id: "ACoJANE" } });
+    expect(out).toBe("read");
+    expect(db.calls.some((c) => /UPDATE bi_flow_members SET status = 'stopped', stop_reason = 'engaged_linkedin'/.test(c.sql))).toBe(true);
+    expect(task).toHaveBeenCalledWith("todd", expect.stringContaining("Jane Doe"), expect.any(String));
+  });
+  it("our own read or message is ignored", async () => {
+    const db = fakeDb([[/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]]]);
+    expect(await handleWebhook(db as any, null, { event: "message.receipt.read", account_id: "acc_1", payload: { user_id: "ACoME" } })).toBe("own_read");
+    expect(await handleWebhook(db as any, null, { event: "message.new", account_id: "acc_1", payload: { is_sender: true, sender_id: "ACoME" } })).toBe("own_message");
+  });
+  it("an accepted invitation is NOT engagement", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/FROM bi_contacts WHERE linkedin_provider_id/, [{ id: C }]],
+    ]);
+    expect(await handleWebhook(db as any, null, { event: "relation.new", account_id: "acc_1", payload: { id: "ACoJANE" } })).toBe("accepted");
+    expect(db.calls.some((c) => /status = 'engaged'/.test(c.sql))).toBe(false);
+  });
+  it("engaged with nothing running does nothing more", async () => {
+    const db = fakeDb([]);
+    expect(await engaged(db as any, null, { contactId: C, how: "replied" })).toEqual({ stopped: 0 });
+  });
+});

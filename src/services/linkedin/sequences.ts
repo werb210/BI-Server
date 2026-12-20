@@ -244,7 +244,7 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   }
   return { ...base, items };
 }
-const order = (k: string) => ({ message: 0, email: 1, inmail: 2, task: 3, visit: 4, follow: 5, invite: 6 } as Record<string, number>)[k] ?? 9;
+const order = (k: string) => ({ message: 0, video: 0, email: 1, inmail: 2, task: 3, visit: 4, follow: 5, invite: 6 } as Record<string, number>)[k] ?? 9;
 
 /** The person marked a step. "sent" moves them on (an invitation also records it on the contact); "replied" takes the
  *  "If they replied -> Yes" path ahead (or ends it); "skipped" and "not_found" take them out of the sequence. */
