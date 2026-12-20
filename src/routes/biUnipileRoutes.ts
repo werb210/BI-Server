@@ -51,7 +51,12 @@ biUnipileRouter.get("/unipile/status", async (_req, res) => {
 });
 
 biUnipileRouter.put("/unipile/my-account", async (req, res) => {
-  const me = userKey(req);
+  // BI_SERVER_UNIPILE_LINK_FOR_STAFF_v1 (Todd 2026-12-20) - an admin can link a LinkedIn account for another staff member.
+  const role = String((req as any).user?.role ?? "").toLowerCase();
+  const forUser = String(req.body?.for_user_id ?? "").trim();
+  if (forUser && role !== "admin") return res.status(403).json({ ok: false, message: "Only an admin can link an account for someone else." });
+  if (forUser && !UUID.test(forUser)) return res.status(400).json({ ok: false, message: "Choose a staff member." });
+  const me = forUser || userKey(req);
   const accountId = String(req.body?.account_id ?? "").trim();
   if (!me) return res.status(401).json({ ok: false });
   if (!/^acc_[A-Za-z0-9_-]{4,80}$/.test(accountId) && accountId !== "") return res.status(400).json({ ok: false, message: "That doesn't look like a Unipile account id (acc_...)." });
@@ -61,7 +66,7 @@ biUnipileRouter.put("/unipile/my-account", async (req, res) => {
   await pool.query(
     `INSERT INTO bi_li_unipile_accounts (user_id, user_name, account_id, own_provider_id) VALUES ($1, $2, $3, $4)
      ON CONFLICT (user_id) DO UPDATE SET user_name = EXCLUDED.user_name, account_id = EXCLUDED.account_id, own_provider_id = coalesce(EXCLUDED.own_provider_id, bi_li_unipile_accounts.own_provider_id), enabled = true, updated_at = now()`,
-    [me, (String(req.body?.user_name ?? "").trim().slice(0, 120) || myName(req)), accountId, own]); // BI_SERVER_UNIPILE_NAME_v1 - the portal sends the name
+    [me, (String(req.body?.user_name ?? "").trim().slice(0, 120) || (forUser ? null : myName(req))), accountId, own]); // BI_SERVER_UNIPILE_NAME_v1 - the portal sends the name
   res.json({ ok: true, data: { account_id: accountId, checked: !!own } });
 });
 
