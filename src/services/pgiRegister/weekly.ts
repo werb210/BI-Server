@@ -2,6 +2,7 @@
 // Boreal's section 5.1 registration statement, the firms registered in the last 7 days, and the full register as a
 // CSV file. Each send is recorded in bi_pgi_register_sends as Boreal's proof of registration "in writing".
 import { registerReport, type Db } from "./register";
+import { reasonGroup } from "./clean"; // BI_SERVER_REGISTER_CLEAN_v1
 
 export const REGISTRATION_TEXT =
   "Boreal Risk Management (2630108 Alberta Ltd.) registers each firm listed below with PGI America Ltd. as a prospect under section 5.1 of the Marketing and Distribution Agreement between them dated December 2026, effective on the registered date shown for that firm.";
@@ -54,7 +55,7 @@ const site = (w: string | null | undefined) => { const v = String(w ?? "").trim(
 /** How many firms were registered for each reason, most first. */
 export function reasonCounts(rows: any[]): Array<[string, number]> {
   const m = new Map<string, number>();
-  for (const r of rows) m.set(r.registered_reason || "other", (m.get(r.registered_reason || "other") ?? 0) + 1);
+  for (const r of rows) { const k = reasonGroup(r.registered_reason); m.set(k, (m.get(k) ?? 0) + 1); }
   return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
@@ -117,7 +118,7 @@ export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: s
     ...(shown.length ? ["", "Registered this week (newest first):", ...lines] : []),
     ...(more > 0 ? [`...and ${more} more in the attached workbook.`] : []), "",
     `The attached Excel workbook (${fileName}) has two sheets: this week's firms, and all ${rows.length} firms registered to date, with the date, reason and contact for each.`, "",
-    "Boreal Risk Management", "This offer is void where prohibited.",
+    "Boreal Risk Management",
   ].join("\n");
   const TD = 'style="padding:6px 8px;border-bottom:1px solid #e5e7eb;vertical-align:top;font-size:13px"';
   const TH = 'style="padding:6px 8px;text-align:left;background:#0B1F3A;color:#fff;font-size:12px"';
@@ -136,7 +137,7 @@ export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: s
       + `</table>` : "")
     + (more > 0 ? `<p style="color:#374151">...and ${more} more in the attached workbook.</p>` : "")
     + `<p>The attached Excel workbook has two sheets: this week's firms, and all ${rows.length} firms registered to date, with the date, reason and contact for each. Both can be sorted and filtered.</p>`
-    + `<p>Boreal Risk Management</p><p style="font-size:12px;color:#6b7280">This offer is void where prohibited.</p></div>`;
+    + `<p>Boreal Risk Management</p></div>`;
   const workbook = await registerWorkbook(fresh, rows, asOf);
   const attachments = [{ content: workbook.toString("base64"), filename: fileName, type: XLSX_TYPE, disposition: "attachment" as const }];
   // BI_SERVER_REGISTER_WEEKLY_v2 - the copy line may list several people (Todd and Andrew), comma-separated.
