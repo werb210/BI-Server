@@ -54,7 +54,7 @@ export function searchKey(raw: unknown): string | null {
 
 export async function listSequences(db: Db) {
   const { rows } = await db.query(
-    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.invite_step, s.graph, s.team, s.search_url, s.created_by, s.created_at, s.connected_only, s.invites_per_day,
+    `SELECT s.id::text, s.name, s.status, s.daily_limit, s.steps, s.invite_step, s.graph, s.team, s.search_url, s.created_by, s.created_at, s.connected_only, s.invites_per_day, s.autopilot, s.after_email,
             count(e.id)::int AS enrolled,
             count(e.id) FILTER (WHERE e.status = 'active')::int AS active,
             count(e.id) FILTER (WHERE e.replied_at IS NOT NULL OR e.status = 'replied')::int AS replied,
