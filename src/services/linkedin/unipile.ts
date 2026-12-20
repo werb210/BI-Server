@@ -73,6 +73,12 @@ export async function salesNavigatorSearch(accountId: string, url: string, offse
   return { items, total: j?.total_count ?? j?.paging?.total_count ?? null, next: j?.next_cursor ?? null };
 }
 
+/** BI_SERVER_UNIPILE_LOOKUP_v1 - people matching keywords (e.g. "Jane Doe Acme Bank") through Sales Navigator search. */
+export async function searchPeople(accountId: string, keywords: string, limit = 5): Promise<LiUser[]> {
+  const j = await call<any>("POST", `${acc(accountId)}/linkedin/sales-navigator/search/people`, { keywords }, { limit });
+  return Array.isArray(j?.data) ? j.data : Array.isArray(j?.items) ? j.items : [];
+}
+
 /** Registers BI-Server's webhook receiver with Unipile; returns the signing secret to store in UNIPILE_WEBHOOK_SECRET. */
 export async function createWebhook(url: string): Promise<{ id: string; secret: string }> {
   const j = await call<any>("POST", `/webhooks/endpoints/`, {
