@@ -209,7 +209,7 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "accepted", externalId: `rel:${uid}:${accountId}` });
     const e = (await db.query(`SELECT id::text FROM bi_li_enrollments WHERE contact_id = $1::uuid AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [cid])).rows[0];
     if (e) await markAccepted(db, e.id, { id: sender.user_id, name: null });
-    else await setLinkedInStatus(db, cid, "connected", sender.user_id, null, null);
+    else await setLinkedInStatus(db, cid!, "connected", sender.user_id, null, null);
     return "accepted";
   }
   return "ignored";
