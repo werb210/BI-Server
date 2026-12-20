@@ -1,0 +1,287 @@
+// BI_SERVER_UNIPILE_v1 (Todd 2026-12-18/20) - LinkedIn sequences that run themselves through Unipile.
+//  - Each staff member with a linked Unipile account works their own people (the team split and all limits stay as in
+//    sequences.ts: 20 invitations a day, ~100 a week, 40 actions a day, Monday-Friday 9-4 Alberta time).
+//  - Engagement on LinkedIn = they read (seen) a message, reply or message us, or book. Accepting an invitation is NOT
+//    engagement. Engagement stops the LinkedIn sequence and the email flows, and gives the owner a follow-up task.
+//  - Email engagement = a click, reply or booking (opens do not count). A person whose email flow ended with none of
+//    those moves to the "after email" LinkedIn sequence.
+//  - A Sales Navigator search link brings people in: those in the CRM with an email go to the email flow (their lender
+//    tag puts them in it), everyone else goes straight to the LinkedIn sequence.
+import { logger } from "../../platform/logger";
+import { recordReply } from "../engagement/engagement";
+import { markAccepted, markStep, session, type Me } from "./sequences";
+import { graphOf } from "./sequences";
+import { setLinkedInStatus } from "./connectQueue";
+import { getProfile, publicIdFromUrl, salesNavigatorSearch, sendInvitation, sendMessage, unipileConfigured, UnipileError, type LiUser } from "./unipile";
+
+export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
+export type TaskFn = (assigneeUserId: string, title: string, notes: string) => Promise<{ ok: boolean; error?: string }>;
+
+export const MAX_VIDEO_BYTES = 20 * 1024 * 1024; // Unipile: all attachments together up to 20 MB
+
+/** Staff with a linked Unipile account. */
+export async function senders(db: Db): Promise<Array<{ user_id: string; user_name: string | null; account_id: string; own_provider_id: string | null }>> {
+  return (await db.query(`SELECT user_id, user_name, account_id, own_provider_id FROM bi_li_unipile_accounts WHERE enabled`)).rows;
+}
+
+async function logEvent(db: Db, e: { contactId: string | null; enrollmentId?: string | null; userId?: string | null; kind: string; externalId?: string | null; detail?: any; at?: Date }) {
+  await db.query(
+    `INSERT INTO bi_li_events (contact_id, enrollment_id, user_id, kind, at, external_id, detail)
+     VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb) ON CONFLICT DO NOTHING`,
+    [e.contactId, e.enrollmentId ?? null, e.userId ?? null, e.kind, e.at ?? new Date(), e.externalId ?? null, JSON.stringify(e.detail ?? {})]);
+  // On the contact's CRM timeline too.
+  const words: Record<string, string> = { visit: "LinkedIn: viewed their profile", invite: "LinkedIn: invitation sent", accepted: "LinkedIn: accepted our invitation",
+    message: "LinkedIn: message sent", video: "LinkedIn: video message sent", inmail: "LinkedIn: InMail sent", read: "LinkedIn: read our message", replied: "LinkedIn: replied" };
+  if (e.contactId && words[e.kind]) {
+    const text = e.detail?.text ? `${words[e.kind]}: "${String(e.detail.text).slice(0, 300)}"` : words[e.kind];
+    await db.query(
+      `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+       VALUES (gen_random_uuid(), $1::uuid, $2, 'LinkedIn (Unipile)', 'linkedin', $3, $4, $5::jsonb)`,
+      [e.contactId, e.userId ?? null, e.kind, text, JSON.stringify(e.detail ?? {})]);
+  }
+}
+
+/** The person's LinkedIn id (ACo...), looked up once from their profile link and kept on the contact. */
+async function providerIdFor(db: Db, accountId: string, contactId: string): Promise<string | null> {
+  const c = (await db.query(`SELECT linkedin_provider_id, linkedin_url FROM bi_contacts WHERE id = $1::uuid`, [contactId])).rows[0];
+  if (c?.linkedin_provider_id) return c.linkedin_provider_id;
+  const pub = publicIdFromUrl(c?.linkedin_url);
+  if (!pub) return null;
+  const p = await getProfile(accountId, pub);
+  if (!p?.id) return null;
+  await db.query(`UPDATE bi_contacts SET linkedin_provider_id = $2 WHERE id = $1::uuid`, [contactId, p.id]);
+  return p.id;
+}
+
+async function videoAttachment(db: Db, videoId: string | null | undefined) {
+  if (!videoId) return null;
+  const v = (await db.query(`SELECT name, content_type, content FROM bi_li_videos WHERE id = $1::uuid`, [videoId])).rows[0];
+  if (!v) return null;
+  const ext = v.content_type === "video/quicktime" ? "mov" : v.content_type === "video/webm" ? "webm" : "mp4";
+  return { content: Buffer.from(v.content).toString("base64"), content_type: v.content_type, filename: `${String(v.name).replace(/[^\w.-]+/g, "_").slice(0, 60) || "video"}.${ext}` };
+}
+
+/** Do one sender's due LinkedIn steps (at most `take` this pass). Email and task steps stay with the person. */
+export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number } = {}) {
+  const me: Me = { id: s.user_id, name: s.user_name };
+  const out = { done: 0, failed: 0, left_for_person: 0 };
+  const ses = await session(db, { me, now: opts.now, take: opts.take ?? 5 });
+  if (!ses.open) return out;
+  const autoSeqs = new Set((await db.query(`SELECT id::text FROM bi_li_sequences WHERE autopilot`)).rows.map((r) => r.id));
+  for (const it of ses.items) {
+    if (!autoSeqs.has(it.sequence_id)) continue;
+    if (it.kind === "email" || it.kind === "task") { out.left_for_person++; continue; }
+    try {
+      const uid = await providerIdFor(db, s.account_id, it.contact_id);
+      if (!uid) { await markStep(db, it.enrollment_id, "not_found", me, null); await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: "no LinkedIn profile link" } }); out.failed++; continue; }
+      let detail: any = { step: it.kind, sequence: it.sequence };
+      if (it.kind === "visit" || it.kind === "follow") await getProfile(s.account_id, uid);
+      else if (it.kind === "invite") await sendInvitation(s.account_id, uid, it.text || null);
+      else if (it.kind === "message" || it.kind === "inmail") {
+        const r = await sendMessage(s.account_id, uid, it.text, { inmail: it.kind === "inmail" });
+        detail = { ...detail, chat_id: r.chat_id ?? null, message_id: r.message_id ?? null, text: it.text.slice(0, 500) };
+      } else if (it.kind === "video") {
+        const seq = (await db.query(`SELECT graph, steps, invite_step FROM bi_li_sequences WHERE id = $1::uuid`, [it.sequence_id])).rows[0];
+        const node = seq ? graphOf(seq).nodes[it.node_id] : null;
+        const att = await videoAttachment(db, node?.video_id);
+        if (!att) { out.left_for_person++; continue; }
+        const r = await sendMessage(s.account_id, uid, it.text || "", { attachments: [att] });
+        detail = { ...detail, chat_id: r.chat_id ?? null, message_id: r.message_id ?? null, video_id: node?.video_id, text: (it.text || "").slice(0, 500) };
+      }
+      await markStep(db, it.enrollment_id, "sent", me, null);
+      await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: it.kind, detail });
+      out.done++;
+    } catch (err) {
+      out.failed++;
+      const msg = (err as Error)?.message ?? String(err);
+      logger.warn({ step: it.kind, contact: it.contact_id, err: msg }, "linkedin.autopilot.step_failed");
+      await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);
+      // LinkedIn said no for good (already invited, profile gone): take them off this step; a passing error retries.
+      if (err instanceof UnipileError && [400, 404, 409, 422].includes(err.status)) await markStep(db, it.enrollment_id, "skipped", me, null).catch(() => undefined);
+      if (err instanceof UnipileError && (err.status === 401 || err.status === 403 || err.status === 429)) break; // account problem or rate limit: stop this sender for now
+    }
+  }
+  return out;
+}
+
+/** Engagement: stop both channels, note it, and give the owner a task. Safe to call more than once. */
+export async function engaged(db: Db, task: TaskFn | null, input: { contactId: string; how: "read" | "replied" | "booked" | "clicked"; at?: Date; text?: string | null }) {
+  const at = input.at ?? new Date();
+  const en = await db.query(
+    `UPDATE bi_li_enrollments SET status = 'engaged', engaged_at = coalesce(engaged_at, $2), engaged_how = coalesce(engaged_how, $3), updated_at = now()
+      WHERE contact_id = $1::uuid AND status = 'active' RETURNING id::text, assigned_to, sequence_id::text`, [input.contactId, at, input.how]);
+  await db.query(
+    `UPDATE bi_flow_members SET status = 'stopped', stop_reason = 'engaged_linkedin', next_key = NULL, next_at = NULL, updated_at = now()
+      WHERE contact_id = $1::uuid AND status IN ('active', 'done')`, [input.contactId]);
+  const label = { read: "read our LinkedIn message", replied: "replied on LinkedIn", booked: "booked a meeting", clicked: "clicked a link" }[input.how];
+  const c = (await db.query(`SELECT full_name, organization_name FROM bi_contacts WHERE id = $1::uuid`, [input.contactId])).rows[0] ?? {};
+  if (!en.rows.length) return { stopped: 0 };
+  await db.query(
+    `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
+     VALUES (gen_random_uuid(), $1::uuid, NULL, 'LinkedIn', 'note', 'engaged', $2, $3::jsonb)`,
+    [input.contactId, `Engaged: ${label}. LinkedIn and email outreach have stopped so you can follow up yourself.`, JSON.stringify({ how: input.how, text: input.text ?? null })]);
+  const owner = en.rows.find((r) => r.assigned_to)?.assigned_to;
+  if (owner && task) {
+    await task(owner, `Follow up: ${c.full_name ?? "contact"}${c.organization_name ? ` (${c.organization_name})` : ""} ${label}`,
+      `${c.full_name ?? "They"} ${label}${input.text ? `:\n\n"${String(input.text).slice(0, 800)}"` : "."}\n\nAutomated LinkedIn and email outreach has stopped. Follow up personally.`)
+      .catch((err: unknown) => logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.task_failed"));
+  }
+  return { stopped: en.rows.length };
+}
+
+async function contactByProvider(db: Db, providerId: string | null | undefined): Promise<string | null> {
+  if (!providerId) return null;
+  return (await db.query(`SELECT id::text FROM bi_contacts WHERE linkedin_provider_id = $1 LIMIT 1`, [providerId])).rows[0]?.id ?? null;
+}
+
+/** One Unipile webhook delivery (already signature-checked). Unknown shapes are ignored. */
+export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promise<string> {
+  const type = String(ev?.event ?? ev?.type ?? ev?.event_type ?? "");
+  const accountId = String(ev?.account_id ?? ev?.payload?.account_id ?? "");
+  const p = ev?.payload ?? ev?.data ?? {};
+  const sender = (await db.query(`SELECT user_id, own_provider_id FROM bi_li_unipile_accounts WHERE account_id = $1`, [accountId])).rows[0];
+  if (!sender) return "unknown_account";
+  const own = sender.own_provider_id;
+  if (type === "message.receipt.read") {
+    const reader = String(p.user_id ?? "");
+    if (!reader || reader === own) return "own_read";
+    const cid = await contactByProvider(db, reader);
+    if (!cid) return "no_contact";
+    await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "read", externalId: `${p.message_id ?? ""}:${reader}`, detail: { chat_id: p.chat_id, message_id: p.message_id }, at: p.timestamp ? new Date(p.timestamp) : undefined });
+    await engaged(db, task, { contactId: cid, how: "read" });
+    return "read";
+  }
+  if (type === "message.new") {
+    const from = String(p.sender_id ?? p.sender?.id ?? p.sender?.attendee_provider_id ?? p.from?.id ?? "");
+    if (p.is_sender === true || !from || from === own) return "own_message";
+    const cid = await contactByProvider(db, from);
+    if (!cid) return "no_contact";
+    const text = String(p.text ?? p.message ?? "").slice(0, 2000);
+    await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "replied", externalId: String(p.id ?? p.message_id ?? "") || null, detail: { chat_id: p.chat_id, text } });
+    await recordReply(db as any, { contactId: cid, at: new Date(p.timestamp ?? Date.now()), subject: "LinkedIn message", body: text, mailbox: "linkedin" }).catch(() => null);
+    await db.query(`UPDATE bi_li_enrollments SET replied_at = coalesce(replied_at, now()) WHERE contact_id = $1::uuid AND status = 'active'`, [cid]);
+    await engaged(db, task, { contactId: cid, how: "replied", text });
+    return "replied";
+  }
+  if (type === "relation.new") {
+    const uid = String(p.id ?? p.user_id ?? p.user?.id ?? "");
+    const cid = await contactByProvider(db, uid);
+    if (!cid) return "no_contact";
+    await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "accepted", externalId: `rel:${uid}:${accountId}` });
+    const e = (await db.query(`SELECT id::text FROM bi_li_enrollments WHERE contact_id = $1::uuid AND status = 'active' ORDER BY created_at DESC LIMIT 1`, [cid])).rows[0];
+    if (e) await markAccepted(db, e.id, { id: sender.user_id, name: null });
+    else await setLinkedInStatus(db, cid, "connected", sender.user_id, null, null);
+    return "accepted";
+  }
+  return "ignored";
+}
+
+/** People whose email flow ended with no click, reply or booking move to the "after email" LinkedIn sequence. */
+export async function moveFinishedEmailToLinkedIn(db: Db): Promise<number> {
+  const seq = (await db.query(`SELECT id::text, graph, steps, invite_step FROM bi_li_sequences WHERE after_email AND status = 'active' ORDER BY created_at DESC LIMIT 1`)).rows[0];
+  if (!seq) return 0;
+  const start = graphOf(seq).start;
+  const r = await db.query(
+    `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source)
+     SELECT DISTINCT $1::uuid, m.contact_id, 0, $2, now(), 'after_email'
+       FROM bi_flow_members m JOIN bi_contacts c ON c.id = m.contact_id
+      WHERE m.status = 'done' AND m.last_sent_at < now() - interval '5 days'
+        AND coalesce(c.outreach_excluded, false) = false AND c.linkedin_url IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM bi_engagement e WHERE e.contact_id = c.id AND (e.clicked_at IS NOT NULL OR e.replied_at IS NOT NULL OR e.booked_at IS NOT NULL OR e.met_at IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM bi_li_enrollments x WHERE x.contact_id = c.id AND (x.status IN ('active', 'engaged') OR x.sequence_id = $1::uuid))
+        AND NOT EXISTS (SELECT 1 FROM bi_flow_members y WHERE y.contact_id = c.id AND y.status = 'active')
+      LIMIT 500
+     ON CONFLICT (sequence_id, contact_id) DO NOTHING`, [seq.id, start]);
+  return r.rowCount ?? 0;
+}
+
+const currentJob = (u: LiUser) => (u.work_experience ?? []).find((w) => !w.ended_on) ?? (u.work_experience ?? [])[0] ?? null;
+const profileLink = (u: LiUser) => u.profile_url || (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null);
+
+/** A Sales Navigator people-search link: every person found is matched to the CRM or added, then routed. */
+export async function runIntake(db: Db, input: { intakeId: string; url: string; sequenceId: string; accountId: string; userId: string; userName: string | null; tags: string[]; max?: number }) {
+  const max = Math.max(1, Math.min(2500, input.max ?? 1000));
+  const counts = { found: 0, matched: 0, created: 0, to_email: 0, to_linkedin: 0 };
+  const toLinkedIn: string[] = [];
+  try {
+    for (let offset = 0; offset < max; offset += 50) {
+      const page = await salesNavigatorSearch(input.accountId, input.url, offset, 50);
+      if (!page.items.length) break;
+      for (const u of page.items) {
+        counts.found++;
+        const job = currentJob(u);
+        const name = String(u.display_name ?? "").trim();
+        if (!u.id || !name) continue;
+        const link = profileLink(u);
+        const company = job?.company?.name ?? null;
+        let c = (await db.query(
+          `SELECT id::text, coalesce(btrim(email), '') <> '' AS has_email FROM bi_contacts
+            WHERE linkedin_provider_id = $1 OR ($2::text IS NOT NULL AND lower(rtrim(linkedin_url, '/')) = lower(rtrim($2, '/')))
+               OR (lower(btrim(full_name)) = lower($3) AND $4::text IS NOT NULL AND lower(coalesce(organization_name, '')) = lower($4))
+            ORDER BY (linkedin_provider_id = $1) DESC NULLS LAST LIMIT 1`, [u.id, link, name, company])).rows[0];
+        if (c) {
+          counts.matched++;
+          await db.query(`UPDATE bi_contacts SET linkedin_provider_id = coalesce(linkedin_provider_id, $2), linkedin_url = coalesce(linkedin_url, $3),
+                                 tags = (SELECT array_agg(DISTINCT t) FROM unnest(coalesce(tags, '{}') || $4::text[]) t), updated_at = now() WHERE id = $1::uuid`,
+            [c.id, u.id, link, input.tags]);
+        } else {
+          const parts = name.split(/\s+/);
+          c = (await db.query(
+            `INSERT INTO bi_contacts (full_name, first_name, last_name, title, organization_name, linkedin_url, linkedin_provider_id, tags, source_first, outreach_status, outreach_updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text[], 'sales_navigator', 'cold', now()) RETURNING id::text, false AS has_email`,
+            [name, parts[0] ?? null, parts.slice(1).join(" ") || null, job?.job_title ?? u.headline ?? null, company, link, u.id, input.tags])).rows[0];
+          counts.created++;
+        }
+        // With an email, the lender email flow takes them (their tag adds them within the hour); otherwise LinkedIn.
+        if (c.has_email) counts.to_email++;
+        else { counts.to_linkedin++; toLinkedIn.push(c.id); }
+      }
+      if (page.items.length < 50) break;
+    }
+    if (toLinkedIn.length) {
+      const seq = (await db.query(`SELECT graph, steps, invite_step FROM bi_li_sequences WHERE id = $1::uuid`, [input.sequenceId])).rows[0];
+      const start = seq ? graphOf(seq).start : null;
+      if (start) {
+        await db.query(
+          `INSERT INTO bi_li_enrollments (sequence_id, contact_id, step, node_id, node_at, source, assigned_to, assigned_name)
+           SELECT $1::uuid, x, 0, $2, now(), 'sales_navigator', $4, $5 FROM unnest($3::uuid[]) x
+            WHERE NOT EXISTS (SELECT 1 FROM bi_li_enrollments e WHERE e.contact_id = x AND e.status IN ('active', 'engaged'))
+           ON CONFLICT (sequence_id, contact_id) DO NOTHING`, [input.sequenceId, start, toLinkedIn, input.userId, input.userName]);
+      }
+    }
+    await db.query(`UPDATE bi_li_intakes SET status = 'done', found = $2, matched = $3, created = $4, to_email = $5, to_linkedin = $6, finished_at = now() WHERE id = $1::uuid`,
+      [input.intakeId, counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin]);
+  } catch (err) {
+    await db.query(`UPDATE bi_li_intakes SET status = 'failed', error = $2, found = $3, matched = $4, created = $5, to_email = $6, to_linkedin = $7, finished_at = now() WHERE id = $1::uuid`,
+      [input.intakeId, String((err as Error)?.message ?? err).slice(0, 300), counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin]);
+  }
+  return counts;
+}
+
+/** Email engagement (a click, reply or booking after they joined the LinkedIn sequence) stops LinkedIn too. */
+export async function stopLinkedInOnEmailEngagement(db: Db, task: TaskFn | null): Promise<number> {
+  const { rows } = await db.query(
+    `SELECT DISTINCT e.contact_id::text AS contact_id,
+            CASE WHEN g.replied_at > e.created_at THEN 'replied' WHEN g.booked_at > e.created_at OR g.met_at > e.created_at THEN 'booked' ELSE 'clicked' END AS how
+       FROM bi_li_enrollments e JOIN bi_engagement g ON g.contact_id = e.contact_id
+      WHERE e.status = 'active' AND (g.clicked_at > e.created_at OR g.replied_at > e.created_at OR g.booked_at > e.created_at OR g.met_at > e.created_at)
+      LIMIT 200`);
+  for (const r of rows) await engaged(db, task, { contactId: r.contact_id, how: r.how });
+  return rows.length;
+}
+
+/** The timed pass (every few minutes): each sender's due steps, and the email-to-LinkedIn move once an hour. */
+let lastMove = 0;
+export async function autopilotTick(db: Db, now = new Date(), task: TaskFn | null = null): Promise<void> {
+  if (!unipileConfigured()) return;
+  await stopLinkedInOnEmailEngagement(db, task).catch((err) => logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.email_engagement_failed"));
+  for (const s of await senders(db)) {
+    try { await runSender(db, s, { now, take: 3 }); }
+    catch (err) { logger.warn({ user: s.user_id, err: (err as Error)?.message }, "linkedin.autopilot.sender_failed"); }
+  }
+  if (now.getTime() - lastMove > 3_600_000) {
+    lastMove = now.getTime();
+    const n = await moveFinishedEmailToLinkedIn(db).catch((err) => { logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.after_email_failed"); return 0; });
+    if (n) logger.info({ moved: n }, "linkedin.autopilot.after_email_moved");
+  }
+}

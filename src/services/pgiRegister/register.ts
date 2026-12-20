@@ -58,6 +58,8 @@ export async function syncRegister(db: Db): Promise<number> {
               WHERE c.linkedin_status = 'connected' AND NOT EXISTS (SELECT 1 FROM bi_li_connections k WHERE k.contact_id = c.id)
              UNION ALL
              SELECT min(en.replied_at), 'replied on LinkedIn' FROM bi_li_enrollments en WHERE en.contact_id = c.id
+             UNION ALL -- BI_SERVER_UNIPILE_v1 - read our LinkedIn message (seen receipt)
+             SELECT min(ev.at), 'read our LinkedIn message' FROM bi_li_events ev WHERE ev.contact_id = c.id AND ev.kind = 'read'
            ) AS x
           WHERE c.company_id IS NOT NULL AND x.at IS NOT NULL AND ${LENDER_TAG_SQL("c")}
             AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(c.tags, '{}')) t WHERE lower(btrim(t)) LIKE 'broker%')
@@ -102,6 +104,8 @@ export type RegisterRow = {
   rep_id: string | null; rep_name: string | null;
   /** BI_SERVER_REP_STAGES_v1 - the furthest stage the rep has recorded for anyone at the firm. */
   rep_stage: string | null;
+  /** BI_SERVER_UNIPILE_v1 - LinkedIn activity with the firm's people, oldest first (not invitations or acceptances). */
+  linkedin: Array<{ at: string; kind: string; person: string | null }>;
 };
 
 const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
@@ -160,6 +164,12 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
     const cur = furthest.get(x.company_id);
     if (!cur || repStageRank(x.rep_stage) > repStageRank(cur)) furthest.set(x.company_id, x.rep_stage);
   }
+  // BI_SERVER_UNIPILE_v1 - Todd: the register shows all LinkedIn activity except invitations and acceptances.
+  const li = await db.query(
+    `SELECT c.company_id::text, c.full_name, ev.kind, ev.at FROM bi_li_events ev JOIN bi_contacts c ON c.id = ev.contact_id
+      WHERE c.company_id = ANY($1::uuid[]) AND ev.kind IN ('visit', 'message', 'video', 'inmail', 'read', 'replied') ORDER BY ev.at`, [ids]);
+  const liByFirm = new Map<string, Array<{ at: string; kind: string; person: string | null }>>();
+  for (const x of li.rows) { const l = liByFirm.get(x.company_id) ?? []; l.push({ at: iso(x.at)!, kind: x.kind, person: x.full_name ?? null }); liByFirm.set(x.company_id, l); }
   const byFirm = new Map<string, RegisterPerson[]>();
   for (const p of people.rows) {
     const list = byFirm.get(p.company_id) ?? [];
@@ -184,6 +194,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
       existing_agreement: intakes.find((x) => x.existing_agreement !== null)?.existing_agreement ?? null,
       existing_agreement_with: intakes.find((x) => x.existing_agreement_with)?.existing_agreement_with ?? null,
       stage: "", people: ps, rep_id: f.rep_id ?? null, rep_name: f.rep_name ?? null, rep_stage: furthest.get(f.company_id) ?? null,
+      linkedin: liByFirm.get(f.company_id) ?? [],
     };
     row.stage = stageOf(row);
     return row;

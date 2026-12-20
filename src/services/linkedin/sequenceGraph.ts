@@ -2,14 +2,15 @@
 // Actions are done by a person in the session screen (each with a link that opens the page to do it on); waits and
 // if/then checks move people along by themselves. Example: invitation -> if accepted within 4 days -> Yes: wait 2 hours,
 // message 2 ... / No: InMail -> if has email -> email, else a task -> end.
-export const ACTION_KINDS = ["visit", "follow", "invite", "message", "inmail", "email", "task"] as const;
+// BI_SERVER_UNIPILE_v1 - "video": a LinkedIn message with a short video attached (connections only, like a message).
+export const ACTION_KINDS = ["visit", "follow", "invite", "message", "video", "inmail", "email", "task"] as const;
 export const CHECK_KINDS = ["if_accepted", "if_replied", "if_has_email"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 export type CheckKind = (typeof CHECK_KINDS)[number];
 export type NodeKind = ActionKind | CheckKind | "wait" | "end";
 export type Unit = "minutes" | "hours" | "days";
 export type GNode = {
-  kind: NodeKind; text?: string; subject?: string; value?: number; unit?: Unit; timeout_days?: number;
+  kind: NodeKind; text?: string; subject?: string; value?: number; unit?: Unit; timeout_days?: number; video_id?: string | null;
   next?: string | null; yes?: string | null; no?: string | null;
 };
 export type Graph = { start: string; nodes: Record<string, GNode>; connected_only?: boolean };
@@ -19,7 +20,7 @@ const NOTE_MAX = 200;
 export const isAction = (k: string): k is ActionKind => (ACTION_KINDS as readonly string[]).includes(k);
 export const isCheck = (k: string): k is CheckKind => (CHECK_KINDS as readonly string[]).includes(k);
 export const LABEL: Record<NodeKind, string> = {
-  visit: "View profile", follow: "Follow", invite: "Connection invitation", message: "Message", inmail: "InMail",
+  visit: "View profile", follow: "Follow", invite: "Connection invitation", message: "Message", video: "Video message", inmail: "InMail",
   email: "Email", task: "Task", wait: "Wait", if_accepted: "If accepted invitation", if_replied: "If they replied",
   if_has_email: "If has email", end: "End",
 };
@@ -45,6 +46,7 @@ export function cleanGraph(raw: any): { ok: true; graph: Graph } | { ok: false; 
     const g: GNode = { kind: kind as NodeKind };
     if (isAction(kind) && !["visit", "follow"].includes(kind)) g.text = String(n.text ?? "").replace(/\r\n/g, "\n").trim().slice(0, 3000);
     if (kind === "email" || kind === "inmail") g.subject = String(n.subject ?? "").trim().slice(0, 200);
+    if (kind === "video") g.video_id = /^[0-9a-f-]{36}$/i.test(String(n.video_id ?? "")) ? String(n.video_id) : null;
     if (kind === "wait") { g.value = Math.max(1, Math.min(10_000, Math.floor(Number(n.value) || 1))); g.unit = (["minutes", "hours", "days"] as Unit[]).includes(n.unit) ? n.unit : "days"; }
     if (kind === "if_accepted" || kind === "if_replied") g.timeout_days = Math.max(0, Math.min(60, Math.floor(Number(n.timeout_days ?? (kind === "if_accepted" ? 4 : 5)))));
     if (isCheck(kind)) { g.yes = ref(n.yes); g.no = ref(n.no); } else if (kind !== "end") g.next = ref(n.next);
@@ -57,6 +59,7 @@ export function cleanGraph(raw: any): { ok: true; graph: Graph } | { ok: false; 
     if (n.kind === "invite" && (n.text ?? "").length > NOTE_MAX) return { ok: false, message: `LinkedIn allows ${NOTE_MAX} characters in a connection note.`, node: id };
     if (["message", "inmail", "email"].includes(n.kind) && !n.text) return { ok: false, message: `${LABEL[n.kind]} needs its wording.`, node: id };
     if (n.kind === "task" && !n.text) return { ok: false, message: "Say what the task is.", node: id };
+    if (n.kind === "video" && !n.video_id) return { ok: false, message: "Choose the video to send.", node: id };
   }
   // Walk every path: no loops, and the LinkedIn rules on each path.
   type St = { invited: boolean; connected: boolean };
@@ -66,7 +69,7 @@ export function cleanGraph(raw: any): { ok: true; graph: Graph } | { ok: false; 
     if (seen.has(id)) { err.push({ message: "A path loops back on itself.", node: id }); return; }
     const n = nodes[id]!; const s2 = new Set(seen).add(id);
     if (n.kind === "invite" && st.connected) { err.push({ message: "The invitation is on a path where they're already connected.", node: id }); return; }
-    if (n.kind === "message" && !st.connected) { err.push({ message: "Messages only reach connections: put this after \"If accepted invitation\" -> Yes, or use InMail or email.", node: id }); return; }
+    if ((n.kind === "message" || n.kind === "video") && !st.connected) { err.push({ message: `${LABEL[n.kind]}s only reach connections: put this after "If accepted invitation" -> Yes, or use InMail or email.`, node: id }); return; }
     if (n.kind === "if_accepted" && !st.invited) { err.push({ message: "\"If accepted invitation\" needs the invitation before it.", node: id }); return; }
     if (n.kind === "invite") return walk(n.next, { invited: true, connected: false }, s2);
     if (n.kind === "if_accepted") { walk(n.yes, { invited: true, connected: true }, s2); walk(n.no, st, s2); return; }
