@@ -8,6 +8,7 @@
 // Brokers are left off until Todd settles the broker arrangement with Craig.
 import crypto from "node:crypto";
 import { repStageLabel, repStageRank } from "../fieldReps"; // BI_SERVER_REP_STAGES_v1
+import { cleanRows } from "./clean"; // BI_SERVER_REGISTER_CLEAN_v1
 
 export type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 
@@ -179,7 +180,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
     });
     byFirm.set(p.company_id, list);
   }
-  return firms.rows.map((f) => {
+  return cleanRows(firms.rows.map((f) => {
     const ps = byFirm.get(f.company_id) ?? [];
     const intakes = loose.rows.filter((x) => x.company_id === f.company_id);
     const first = (k: keyof RegisterPerson) => minIso(...ps.map((p) => p[k] as string | null));
@@ -197,7 +198,7 @@ export async function registerReport(db: Db): Promise<RegisterRow[]> {
     };
     row.stage = stageOf(row);
     return row;
-  });
+  }));
 }
 
 // ---- private links for the read-only page ----
