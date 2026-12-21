@@ -25,6 +25,34 @@ export async function senders(db: Db): Promise<Array<{ user_id: string; user_nam
   return (await db.query(`SELECT user_id, user_name, account_id, own_provider_id FROM bi_li_unipile_accounts WHERE enabled`)).rows;
 }
 
+// BI_SERVER_LI_ACCOUNT_DISCONNECTED_v1 - Unipile's words when the LinkedIn session is gone.
+export function isDisconnect(err: unknown): boolean {
+  const msg = String((err as Error)?.message ?? err ?? "");
+  return (err instanceof UnipileError && err.status === 401)
+    || /disconnected|unauthenticated user|SecurityException|credentials? (are )?(invalid|expired)|checkpoint|reconnect/i.test(msg);
+}
+
+/** A disconnected account waits 30 minutes between checks. */
+export async function accountDue(db: Db, accountId: string, now: Date): Promise<boolean> {
+  const r = (await db.query(`SELECT disconnected_at, disconnect_checked_at FROM bi_li_unipile_accounts WHERE account_id = $1`, [accountId])).rows[0];
+  if (!r?.disconnected_at) return true;
+  const last = r.disconnect_checked_at ? new Date(r.disconnect_checked_at).getTime() : 0;
+  if (now.getTime() - last < 30 * 60_000) return false;
+  await db.query(`UPDATE bi_li_unipile_accounts SET disconnect_checked_at = $2 WHERE account_id = $1`, [accountId, now]);
+  return true;
+}
+
+async function markDisconnected(db: Db, task: TaskFn | null, s: { user_id: string; account_id: string }, why: string, now: Date) {
+  const r = await db.query(
+    `UPDATE bi_li_unipile_accounts SET disconnected_at = $2, disconnect_reason = $3, disconnect_checked_at = $2, updated_at = now()
+      WHERE account_id = $1 AND disconnected_at IS NULL`, [s.account_id, now, why.slice(0, 300)]);
+  if ((r.rowCount ?? 0) > 0) {
+    logger.warn({ user: s.user_id, why: why.slice(0, 200) }, "linkedin.account_disconnected");
+    if (task) await task(s.user_id, "Reconnect your LinkedIn in Unipile",
+      "Unipile lost your LinkedIn session, so the automatic LinkedIn steps for you are paused. Open Unipile > Accounts, choose Reconnect on your LinkedIn account and sign in (LinkedIn may ask for a code). The steps pick up again by themselves within 30 minutes.").catch(() => undefined);
+  }
+}
+
 async function logEvent(db: Db, e: { contactId: string | null; enrollmentId?: string | null; userId?: string | null; kind: string; externalId?: string | null; detail?: any; at?: Date }) {
   await db.query(
     `INSERT INTO bi_li_events (contact_id, enrollment_id, user_id, kind, at, external_id, detail)
@@ -88,7 +116,7 @@ async function videoAttachment(db: Db, videoId: string | null | undefined) {
 }
 
 /** Do one sender's due LinkedIn steps (at most `take` this pass). Email and task steps stay with the person. */
-export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number } = {}) {
+export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number; task?: TaskFn | null } = {}) {
   const me: Me = { id: s.user_id, name: s.user_name };
   const out = { done: 0, failed: 0, left_for_person: 0 };
   const ses = await session(db, { me, now: opts.now, take: opts.take ?? 5 });
@@ -117,9 +145,11 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
       await markStep(db, it.enrollment_id, "sent", me, null);
       await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: it.kind, detail });
       out.done++;
+      if (out.done === 1) await db.query(`UPDATE bi_li_unipile_accounts SET disconnected_at = NULL, disconnect_reason = NULL WHERE account_id = $1 AND disconnected_at IS NOT NULL`, [s.account_id]);
     } catch (err) {
       out.failed++;
       const msg = (err as Error)?.message ?? String(err);
+      if (isDisconnect(err)) { await markDisconnected(db, opts.task ?? null, s, msg, opts.now ?? new Date()); break; } // BI_SERVER_LI_ACCOUNT_DISCONNECTED_v1
       logger.warn({ step: it.kind, contact: it.contact_id, err: msg }, "linkedin.autopilot.step_failed");
       await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);
       // LinkedIn said no for good (already invited, profile gone): take them off this step; a passing error retries.
@@ -334,7 +364,7 @@ export async function autopilotTick(db: Db, now = new Date(), task: TaskFn | nul
   if (!unipileConfigured()) return;
   await stopLinkedInOnEmailEngagement(db, task).catch((err) => logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.email_engagement_failed"));
   for (const s of await senders(db)) {
-    try { await runSender(db, s, { now, take: 3 }); }
+    try { if (await accountDue(db, s.account_id, now)) await runSender(db, s, { now, take: 3, task }); }
     catch (err) { logger.warn({ user: s.user_id, err: (err as Error)?.message }, "linkedin.autopilot.sender_failed"); }
   }
   void crmSyncTick(db as any); // BI_SERVER_LI_CRM_SYNC_v1 - runs in the background; once a day per linked account

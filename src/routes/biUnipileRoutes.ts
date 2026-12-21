@@ -46,7 +46,7 @@ export const biUnipileRouter = express.Router();
 biUnipileRouter.use("/unipile", requireStaffUser);
 
 biUnipileRouter.get("/unipile/status", async (_req, res) => {
-  const accounts = (await pool.query(`SELECT user_id, user_name, account_id, enabled, own_provider_id IS NOT NULL AS checked FROM bi_li_unipile_accounts ORDER BY user_name`)).rows;
+  const accounts = (await pool.query(`SELECT user_id, user_name, account_id, enabled, own_provider_id IS NOT NULL AS checked, disconnected_at FROM bi_li_unipile_accounts ORDER BY user_name`)).rows;
   res.json({ ok: true, data: { configured: unipileConfigured(), webhook_secret_set: Boolean((process.env.UNIPILE_WEBHOOK_SECRET || "").trim()), webhook_url: webhookUrl(), accounts } });
 });
 
