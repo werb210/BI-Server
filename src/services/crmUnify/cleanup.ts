@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import type { Q } from "./tags";
 import { proposeCompanyFixes, proposeContactFixes } from "./textClean";
 import { logger } from "../../platform/logger";
+import { mergeCompanies } from "./companyMerge";
 
 export const CONTACT_CLEAN_FIELDS = ["full_name", "first_name", "last_name", "email", "phone_e164", "title"];
 export const COMPANY_CLEAN_FIELDS = ["legal_name", "operating_name", "email", "phone", "website", "domain", "industry", "city"];
@@ -63,13 +64,22 @@ export async function scanCleanup(db: Q, entity: "contact" | "company", limit = 
     }
   } else {
     const r = await db.query(`SELECT id::text AS id, legal_name, operating_name, email, phone, website, domain, industry, city FROM bi_companies ORDER BY created_at DESC LIMIT 20000`);
+    // BI_SERVER_CLEANUP_MERGE_CLASH_v1 - a cleaned legal name that another company already has would break the
+    // one-company-per-name rule; say so in the list, and Fix merges this record into that company.
+    const taken = new Map<string, string>();
+    for (const row of r.rows) {
+      const k = String(row.legal_name ?? "").trim().toLowerCase();
+      if (k && !taken.has(k)) taken.set(k, String(row.id));
+    }
     for (const row of r.rows) {
       const shaped = { name: row.legal_name, dba_name: row.operating_name, email: row.email, phone: row.phone, website: row.website, domain: row.domain, industry: row.industry, city: row.city };
       for (const p of proposeCompanyFixes(shaped)) {
         const field = COMPANY_TO_BI[p.field];
         if (!field) continue;
         if (ignored.has(ignoreKey({ entityId: String(row.id), field, after: p.after }))) continue;
-        out.push({ entity, entityId: String(row.id), record: String(row.legal_name ?? row.id), ...p, field });
+        const owner = field === "legal_name" ? taken.get(p.after.trim().toLowerCase()) : undefined;
+        const reason = owner && owner !== String(row.id) ? `${p.reason}. Another company already has this name: Fix merges the two` : p.reason;
+        out.push({ entity, entityId: String(row.id), record: String(row.legal_name ?? row.id), ...p, reason, field });
         if (out.length >= limit) return out;
       }
     }
@@ -88,6 +98,7 @@ export function validChange(c: any): c is CleanupChange {
 export async function applyCleanup(client: PoolClient, changes: CleanupChange[], userId: string | null) {
   const batch = (await client.query(`INSERT INTO bi_crm_cleanup_batches (created_by) VALUES ($1) RETURNING id::text AS id`, [userId])).rows[0].id as string;
   let applied = 0;
+  let merged = 0;
   const skipped: Array<{ entityId: string; field: string; why: string }> = [];
   for (const c of changes) {
     const table = c.entity === "contact" ? "bi_contacts" : "bi_companies";
@@ -101,6 +112,27 @@ export async function applyCleanup(client: PoolClient, changes: CleanupChange[],
       await client.query("RELEASE SAVEPOINT bi_crm_cleanup_change");
     } catch (err) {
       await client.query("ROLLBACK TO SAVEPOINT bi_crm_cleanup_change");
+      // BI_SERVER_CLEANUP_MERGE_CLASH_v1 - same name as another company once cleaned: merge into that company
+      // (its people, notes, applications and history move over; bi_company_merges keeps a snapshot).
+      if (c.entity === "company" && c.field === "legal_name" && (err as any)?.code === "23505") {
+        const other = await client.query(
+          `SELECT id::text AS id FROM bi_companies WHERE lower(btrim(legal_name)) = lower(btrim($1)) AND id <> $2::uuid LIMIT 1`,
+          [c.after, c.entityId],
+        );
+        const survivorId = other.rows[0]?.id as string | undefined;
+        if (survivorId) {
+          await client.query("SAVEPOINT bi_crm_cleanup_merge");
+          try {
+            await mergeCompanies(client, { survivorId, loserIds: [c.entityId], userId });
+            await client.query("RELEASE SAVEPOINT bi_crm_cleanup_merge");
+            merged++;
+            continue;
+          } catch (mergeErr) {
+            await client.query("ROLLBACK TO SAVEPOINT bi_crm_cleanup_merge");
+            logger.warn({ err: mergeErr, entityId: c.entityId, survivorId }, "bi_crm_cleanup_merge_failed");
+          }
+        }
+      }
       logger.warn({ err, entityId: c.entityId, field: c.field }, "bi_crm_cleanup_change_skipped");
       skipped.push({ entityId: c.entityId, field: c.field, why: "clashes with another record" });
       continue;
@@ -113,7 +145,7 @@ export async function applyCleanup(client: PoolClient, changes: CleanupChange[],
     applied++;
   }
   await client.query(`UPDATE bi_crm_cleanup_batches SET change_count = $2 WHERE id = $1::uuid`, [batch, applied]);
-  return { batchId: batch, applied, skipped };
+  return { batchId: batch, applied, merged, skipped };
 }
 
 export async function undoCleanup(client: PoolClient, batchId: string, userId: string | null) {
