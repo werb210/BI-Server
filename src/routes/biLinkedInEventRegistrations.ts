@@ -10,6 +10,7 @@ import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { addDays, contactFor, dateOrNull } from "../services/marketingEvents/events";
 import { syncRegister } from "../services/pgiRegister/register";
+import { takeAdLead } from "../services/linkedin/adLeads"; // BI_SERVER_LINKEDIN_AD_LEADS_v1
 
 const router = express.Router();
 
@@ -46,6 +47,20 @@ router.post("/marketing-events/linkedin-registrations/from-bf", async (req: Requ
   } catch (err) {
     logger.warn({ err, linkedinId }, "linkedin_event_registration_failed");
     return res.status(500).json({ ok: false, error: "registration_failed" });
+  }
+});
+
+// BI_SERVER_LINKEDIN_AD_LEADS_v1 - POST /api/v1/bi/linkedin-leads/from-bf: a Boreal Risk Management ad lead form.
+router.post("/linkedin-leads/from-bf", async (req: Request, res: Response) => {
+  if (!serviceOk(req)) return res.status(401).json({ ok: false, error: "UNAUTHORIZED" });
+  try {
+    const r = await takeAdLead(pool as any, req.body?.person ?? {});
+    if ("problem" in r) return res.status(400).json({ ok: false, error: "person", message: r.problem });
+    if (r.audience === "lender") await syncRegister(pool as any).catch((err) => logger.warn({ err }, "linkedin_ad_lead_register_sync_failed"));
+    return res.json({ ok: true, contact_id: r.id, contact_created: r.created, audience: r.audience });
+  } catch (err) {
+    logger.warn({ err }, "linkedin_ad_lead_failed");
+    return res.status(500).json({ ok: false, error: "lead_failed" });
   }
 });
 
