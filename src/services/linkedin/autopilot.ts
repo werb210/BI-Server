@@ -7,6 +7,7 @@
 //    those moves to the "after email" LinkedIn sequence.
 //  - A Sales Navigator search link brings people in: those in the CRM with an email go to the email flow (their lender
 //    tag puts them in it), everyone else goes straight to the LinkedIn sequence.
+import { crmSyncTick } from "./crmSync";
 import { logger } from "../../platform/logger";
 import { recordReply } from "../engagement/engagement";
 import { markAccepted, markStep, session, type Me } from "./sequences";
@@ -324,6 +325,7 @@ export async function autopilotTick(db: Db, now = new Date(), task: TaskFn | nul
     try { await runSender(db, s, { now, take: 3 }); }
     catch (err) { logger.warn({ user: s.user_id, err: (err as Error)?.message }, "linkedin.autopilot.sender_failed"); }
   }
+  void crmSyncTick(db as any); // BI_SERVER_LI_CRM_SYNC_v1 - runs in the background; once a day per linked account
   if (now.getTime() - lastMove > 3_600_000) {
     lastMove = now.getTime();
     const n = await moveFinishedEmailToLinkedIn(db).catch((err) => { logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.after_email_failed"); return 0; });

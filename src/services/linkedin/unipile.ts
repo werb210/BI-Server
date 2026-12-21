@@ -88,6 +88,13 @@ export async function searchPeople(accountId: string, keywords: string, limit = 
   return Array.isArray(j?.data) ? j.data : Array.isArray(j?.items) ? j.items : [];
 }
 
+/** BI_SERVER_LI_CRM_SYNC_v1 - one page of the account owner's LinkedIn connections. */
+export async function listRelations(accountId: string, cursor: string | null, limit = 100): Promise<{ items: any[]; cursor: string | null }> {
+  const j = await call<any>("GET", `${acc(accountId)}/users/me/relations`, undefined, { limit, ...(cursor ? { cursor } : {}) });
+  const items = Array.isArray(j?.data) ? j.data : Array.isArray(j?.items) ? j.items : [];
+  return { items, cursor: j?.cursor ?? j?.next_cursor ?? j?.paging?.cursor ?? null };
+}
+
 /** Registers BI-Server's webhook receiver with Unipile; returns the signing secret to store in UNIPILE_WEBHOOK_SECRET. */
 export async function createWebhook(url: string): Promise<{ id: string; secret: string }> {
   const j = await call<any>("POST", `/webhooks/endpoints/`, {
