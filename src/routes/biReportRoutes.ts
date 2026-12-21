@@ -62,7 +62,7 @@ router.get("/reports/summary", async (_req, res) => {
   // Lender count
   const lenders = await pool.query(`
     SELECT COUNT(*)::int AS count
-    FROM bi_lenders
+    FROM bi_lenders WHERE is_active AND on_partner_list -- BI_SERVER_LENDER_PARTNER_LIST_v1
   `);
 
   // Claims ratio placeholder

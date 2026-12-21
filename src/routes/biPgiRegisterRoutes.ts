@@ -124,6 +124,30 @@ pgiRegisterPublicRouter.get("/public/partner-intake", openLimiter, wrap(async (r
   res.json({ ok: true, contact: { name: row.full_name, title: row.title, email: row.email, phone: row.phone_e164, company: row.company, website: row.website, country: row.country } });
 }));
 
+/** BI_SERVER_LENDER_PARTNER_LIST_v1 - a bank or lender that finishes the sign-up goes on the Lenders list (one row per
+ *  institution; a row hidden earlier, such as one copied from Boreal Financial's list, comes back with the new details).
+ *  No login is set up and no text is sent: staff do that from the list. */
+export async function addSignedUpLender(a: ReturnType<typeof cleanAnswers>, intakeId: string | null): Promise<string | null> {
+  const name = (a.institution.legal_name ?? "").trim();
+  if (!name) return null;
+  const who = a.people.signer?.name ? a.people.signer : a.people.decision_maker?.name ? a.people.decision_maker : a.submitter;
+  const country = /^us$/i.test(a.institution.country ?? "") ? "US" : "CA";
+  const existing = (await db().query(`SELECT id::text FROM bi_lenders WHERE lower(btrim(company_name)) = lower($1) ORDER BY on_partner_list DESC, created_at LIMIT 1`, [name])).rows[0];
+  if (existing) {
+    await db().query(
+      `UPDATE bi_lenders SET on_partner_list = true, is_active = true, partner_source = 'signup', intake_id = coalesce($2::uuid, intake_id),
+              website_url = coalesce(nullif(website_url, ''), $3), contact_full_name = coalesce(nullif(contact_full_name, ''), $4),
+              contact_email = coalesce(nullif(contact_email, ''), $5), contact_phone_e164 = coalesce(nullif(contact_phone_e164, ''), $6), country = coalesce(country, $7)
+        WHERE id = $1::uuid`, [existing.id, intakeId, a.institution.website || null, who?.name || null, who?.email?.toLowerCase() || null, who?.phone || null, country]);
+    return existing.id;
+  }
+  const r = await db().query(
+    `INSERT INTO bi_lenders (company_name, website_url, country, contact_full_name, contact_email, contact_phone_e164, is_active, on_partner_list, partner_source, intake_id)
+     VALUES ($1, $2, $3, $4, $5, $6, true, true, 'signup', $7::uuid) RETURNING id::text`,
+    [name, a.institution.website || null, country, who?.name || null, who?.email?.toLowerCase() || null, who?.phone || null, intakeId]);
+  return r.rows[0]?.id ?? null;
+}
+
 /** Who hears that an intake came in: BI_INTAKE_NOTIFY, else the reply-to address of the running flows. */
 async function notifyList(): Promise<string[]> {
   const fromEnv = String(process.env.BI_INTAKE_NOTIFY ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -165,6 +189,7 @@ pgiRegisterPublicRouter.post("/public/partner-intake", sendLimiter, wrap(async (
       [contactId, JSON.stringify({ intake_id: saved.rows[0]?.id })]).catch(() => undefined);
   }
   await syncRegister(db()).catch((err) => logger.warn({ err: (err as Error)?.message }, "bi.pgi_register.sync_failed"));
+  if (answers.kind !== "broker") await addSignedUpLender(answers, saved.rows[0]?.id ?? null).catch((err) => logger.warn({ err: (err as Error)?.message }, "bi.pgi_register.lender_add_failed"));
   const to = await notifyList().catch(() => [] as string[]);
   if (to.length) {
     const lines = [
