@@ -16,6 +16,7 @@ console.log(JSON.stringify({
   port_env: process.env.PORT || "(unset, default 8080)",
 }));
 
+import "./startup/openaiMigration"; // OPENAI_MODEL_MIGRATION_v1 - must stay the first import
 import { startBrmUnsubscribeMove } from "./workers/brmUnsubscribeMove"; // BI_SERVER_MOVE_BRM_UNSUBSCRIBES_v1
 import { startCleanTitleNames } from "./workers/cleanTitleNames"; // BI_SERVER_PERSON_NAMES_v1
 import app, { bootstrap } from "./server";
