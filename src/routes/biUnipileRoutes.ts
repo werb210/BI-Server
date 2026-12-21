@@ -17,7 +17,7 @@ import { logger } from "../platform/logger";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { API } from "../services/fieldReps";
 import { createTask } from "../workers/marketingWorker";
-import { MAX_VIDEO_BYTES, handleWebhook, runIntake } from "../services/linkedin/autopilot";
+import { MAX_VIDEO_BYTES, handleWebhook } from "../services/linkedin/autopilot";
 import { createWebhook, getProfile, unipileConfigured, verifySignature } from "../services/linkedin/unipile";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -88,15 +88,16 @@ biUnipileRouter.post("/unipile/intake", async (req, res) => {
   const acc = (await pool.query(`SELECT account_id FROM bi_li_unipile_accounts WHERE user_id = $1 AND enabled`, [me])).rows[0];
   if (!acc) return res.status(409).json({ ok: false, message: "Link your Unipile LinkedIn account first." });
   const tags = (Array.isArray(req.body?.tags) && req.body.tags.length ? req.body.tags : ["lender"]).map((t: unknown) => String(t).trim().toLowerCase()).filter(Boolean).slice(0, 10);
-  const id = (await pool.query(`INSERT INTO bi_li_intakes (url, sequence_id, user_id) VALUES ($1, $2::uuid, $3) RETURNING id::text`, [url, sequenceId, me])).rows[0].id;
+  // BI_SERVER_LI_READ_BUDGET_v1 - queued; the autopilot brings people in a day's LinkedIn allowance at a time.
+  const max = Math.max(1, Math.min(2500, Number(req.body?.max) || 2500));
+  const id = (await pool.query(`INSERT INTO bi_li_intakes (url, sequence_id, user_id, user_name, tags, max_people, status) VALUES ($1, $2::uuid, $3, $4, $5::text[], $6, 'queued') RETURNING id::text`,
+    [url, sequenceId, me, myName(req), tags, max])).rows[0].id;
   res.status(202).json({ ok: true, data: { id } });
-  void runIntake(pool as any, { intakeId: id, url, sequenceId, accountId: acc.account_id, userId: me!, userName: myName(req), tags, max: Number(req.body?.max) || 2500 })
-    .catch((err) => logger.warn({ err: (err as Error)?.message }, "unipile.intake_failed"));
 });
 
 biUnipileRouter.get("/unipile/intakes", async (_req, res) => {
   // BI_SERVER_INTAKE_EMAIL_STATUS_v1 - where the people who already had an email stand in the email flows now.
-  const rows = (await pool.query(`SELECT i.id::text, i.url, i.status, i.found, i.matched, i.created, i.to_email, i.to_linkedin, i.error, i.created_at, i.finished_at, s.name AS sequence,
+  const rows = (await pool.query(`SELECT i.id::text, i.url, i.status, i.found, i.matched, i.created, i.to_email, i.to_linkedin, i.error, i.created_at, i.finished_at, s.name AS sequence, i.next_offset, i.max_people,
            cardinality(i.email_contact_ids) AS email_tracked,
            (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at < i.created_at))::int AS email_before,
            (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE NOT EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at < i.created_at)
