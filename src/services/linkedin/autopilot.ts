@@ -118,6 +118,9 @@ async function videoAttachment(db: Db, videoId: string | null | undefined) {
   return { content: Buffer.from(v.content).toString("base64"), content_type: v.content_type, filename: `${String(v.name).replace(/[^\w.-]+/g, "_").slice(0, 60) || "video"}.${ext}` };
 }
 
+export const ALREADY_INVITED = /already[_ ]?invited|cannot[_ ]?resend|invitation[^.]*pending|pending[_ ]invitation/i;
+export const ALREADY_CONNECTED = /already[_ ]?connected|first[_ -]?degree|already a connection/i;
+
 /** Do one sender's due LinkedIn steps (at most `take` this pass). Email and task steps stay with the person. */
 export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number; task?: TaskFn | null } = {}) {
   const me: Me = { id: s.user_id, name: s.user_name };
@@ -154,9 +157,13 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
       if (err instanceof ReadBudgetSpent) { out.failed--; break; } // today's LinkedIn reads are used: carry on tomorrow
       const msg = (err as Error)?.message ?? String(err);
       if (isDisconnect(err)) { await markDisconnected(db, opts.task ?? null, s, msg, opts.now ?? new Date()); break; } // BI_SERVER_LI_ACCOUNT_DISCONNECTED_v1
+      // BI_SERVER_LI_HAND_INVITES_v1 - invited or connected by hand already: keep them in the sequence (waiting for the
+      // acceptance, or on to the after-acceptance message) instead of taking them out.
+      if (it.kind === "invite" && err instanceof UnipileError && ALREADY_CONNECTED.test(msg)) { await markAccepted(db, it.enrollment_id, me).catch(() => undefined); out.failed--; continue; }
+      if (it.kind === "invite" && err instanceof UnipileError && ALREADY_INVITED.test(msg)) { await markStep(db, it.enrollment_id, "sent", me, null).catch(() => undefined); out.failed--; continue; }
       logger.warn({ step: it.kind, contact: it.contact_id, err: msg }, "linkedin.autopilot.step_failed");
       await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);
-      // LinkedIn said no for good (already invited, profile gone): take them off this step; a passing error retries.
+      // LinkedIn said no for good (profile gone): take them off this step; a passing error retries.
       if (err instanceof UnipileError && [400, 404, 409, 422].includes(err.status)) await markStep(db, it.enrollment_id, "skipped", me, null).catch(() => undefined);
       if (err instanceof UnipileError && (err.status === 401 || err.status === 403 || err.status === 429)) break; // account problem or rate limit: stop this sender for now
     }
