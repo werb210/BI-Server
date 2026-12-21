@@ -95,7 +95,15 @@ biUnipileRouter.post("/unipile/intake", async (req, res) => {
 });
 
 biUnipileRouter.get("/unipile/intakes", async (_req, res) => {
-  const rows = (await pool.query(`SELECT i.id::text, i.url, i.status, i.found, i.matched, i.created, i.to_email, i.to_linkedin, i.error, i.created_at, i.finished_at, s.name AS sequence
+  // BI_SERVER_INTAKE_EMAIL_STATUS_v1 - where the people who already had an email stand in the email flows now.
+  const rows = (await pool.query(`SELECT i.id::text, i.url, i.status, i.found, i.matched, i.created, i.to_email, i.to_linkedin, i.error, i.created_at, i.finished_at, s.name AS sequence,
+           cardinality(i.email_contact_ids) AS email_tracked,
+           (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at < i.created_at))::int AS email_before,
+           (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE NOT EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at < i.created_at)
+                                                               AND EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at >= i.created_at))::int AS email_since,
+           (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x)
+                                                               AND NOT EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x AND m.first_sent_at IS NOT NULL))::int AS email_waiting,
+           (SELECT count(*) FROM unnest(i.email_contact_ids) x WHERE NOT EXISTS (SELECT 1 FROM bi_flow_members m WHERE m.contact_id = x))::int AS email_none
                                     FROM bi_li_intakes i LEFT JOIN bi_li_sequences s ON s.id = i.sequence_id ORDER BY i.created_at DESC LIMIT 30`)).rows;
   res.json({ ok: true, data: rows });
 });

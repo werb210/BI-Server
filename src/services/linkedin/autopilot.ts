@@ -238,12 +238,21 @@ export async function moveFinishedEmailToLinkedIn(db: Db): Promise<number> {
 const currentJob = (u: LiUser) => (u.work_experience ?? []).find((w) => !w.ended_on) ?? (u.work_experience ?? [])[0] ?? null;
 const profileLink = (u: LiUser) => u.profile_url || (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null);
 
+/** "Tampa, Florida, United States" -> "United States"; Canada likewise; anything else -> null. */
+export function countryFrom(location: string | null | undefined): string | null {
+  const last = String(location ?? "").split(",").pop()?.trim().toLowerCase() ?? "";
+  if (last === "united states" || last === "usa" || last === "us") return "United States";
+  if (last === "canada") return "Canada";
+  return null;
+}
+
 /** A Sales Navigator people-search link: every person found is matched to the CRM or added, then routed. */
 export async function runIntake(db: Db, input: { intakeId: string; url: string; sequenceId: string; accountId: string; userId: string; userName: string | null; tags: string[]; max?: number }) {
   // Todd 2026-12-20: take the whole search. 2,500 is LinkedIn's own ceiling for one Sales Navigator search.
   const max = Math.max(1, Math.min(2500, input.max ?? 2500));
   const counts = { found: 0, matched: 0, created: 0, to_email: 0, to_linkedin: 0 };
   const toLinkedIn: string[] = [];
+  const withEmail: string[] = []; // BI_SERVER_INTAKE_EMAIL_STATUS_v1
   try {
     for (let offset = 0; offset < max; offset += 50) {
       if (offset > 0) await new Promise((res) => setTimeout(res, 6500)); // Unipile allows about 10 requests a minute per route
@@ -257,7 +266,7 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
         const link = profileLink(u);
         const company = job?.company?.name ?? null;
         let c = (await db.query(
-          `SELECT id::text, coalesce(btrim(email), '') <> '' AS has_email FROM bi_contacts
+          `SELECT id::text, coalesce(btrim(email), '') <> '' AS has_email, coalesce(btrim(country), '') = '' AS no_country FROM bi_contacts
             WHERE linkedin_provider_id = $1 OR ($2::text IS NOT NULL AND lower(rtrim(linkedin_url, '/')) = lower(rtrim($2, '/')))
                OR (lower(btrim(full_name)) = lower($3) AND $4::text IS NOT NULL AND lower(coalesce(organization_name, '')) = lower($4))
             ORDER BY (linkedin_provider_id = $1) DESC NULLS LAST LIMIT 1`, [u.id, link, name, company])).rows[0];
@@ -266,6 +275,9 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
           await db.query(`UPDATE bi_contacts SET linkedin_provider_id = coalesce(linkedin_provider_id, $2), linkedin_url = coalesce(linkedin_url, $3),
                                  tags = (SELECT array_agg(DISTINCT t) FROM unnest(coalesce(tags, '{}') || $4::text[]) t), updated_at = now() WHERE id = $1::uuid`,
             [c.id, u.id, link, input.tags]);
+          // BI_SERVER_INTAKE_EMAIL_STATUS_v1 - a blank country sent US people to the Canada flow; take it from LinkedIn.
+          const country = countryFrom(u.location);
+          if (c.no_country && country) await db.query(`UPDATE bi_contacts SET country = $2 WHERE id = $1::uuid AND coalesce(btrim(country), '') = ''`, [c.id, country]);
         } else {
           const parts = name.split(/\s+/);
           c = (await db.query(
@@ -275,7 +287,7 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
           counts.created++;
         }
         // With an email, the lender email flow takes them (their tag adds them within the hour); otherwise LinkedIn.
-        if (c.has_email) counts.to_email++;
+        if (c.has_email) { counts.to_email++; withEmail.push(c.id); }
         else { counts.to_linkedin++; toLinkedIn.push(c.id); }
       }
       if (page.items.length < 50) break;
@@ -295,11 +307,11 @@ export async function runIntake(db: Db, input: { intakeId: string; url: string; 
            ON CONFLICT (sequence_id, contact_id) DO NOTHING`, [input.sequenceId, start, toLinkedIn, input.userId, input.userName]);
       }
     }
-    await db.query(`UPDATE bi_li_intakes SET status = 'done', found = $2, matched = $3, created = $4, to_email = $5, to_linkedin = $6, finished_at = now() WHERE id = $1::uuid`,
-      [input.intakeId, counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin]);
+    await db.query(`UPDATE bi_li_intakes SET status = 'done', found = $2, matched = $3, created = $4, to_email = $5, to_linkedin = $6, email_contact_ids = $7::uuid[], finished_at = now() WHERE id = $1::uuid`,
+      [input.intakeId, counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin, withEmail]);
   } catch (err) {
-    await db.query(`UPDATE bi_li_intakes SET status = 'failed', error = $2, found = $3, matched = $4, created = $5, to_email = $6, to_linkedin = $7, finished_at = now() WHERE id = $1::uuid`,
-      [input.intakeId, String((err as Error)?.message ?? err).slice(0, 300), counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin]);
+    await db.query(`UPDATE bi_li_intakes SET status = 'failed', error = $2, found = $3, matched = $4, created = $5, to_email = $6, to_linkedin = $7, email_contact_ids = $8::uuid[], finished_at = now() WHERE id = $1::uuid`,
+      [input.intakeId, String((err as Error)?.message ?? err).slice(0, 300), counts.found, counts.matched, counts.created, counts.to_email, counts.to_linkedin, withEmail]);
   }
   return counts;
 }
