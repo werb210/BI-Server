@@ -260,7 +260,9 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   }
   return { ...base, items };
 }
-const order = (k: string) => ({ message: 0, video: 0, email: 1, inmail: 2, task: 3, visit: 4, follow: 5, invite: 6 } as Record<string, number>)[k] ?? 9;
+// BI_SERVER_LI_INVITES_FIRST_v1 - invitations come before visits, or the day's visits use the whole allowance and no
+// invitation ever goes (Dec 21: 40 visits, 0 invitations, 57 people waiting).
+const order = (k: string) => ({ message: 0, video: 0, email: 1, inmail: 2, task: 3, invite: 4, visit: 5, follow: 6 } as Record<string, number>)[k] ?? 9;
 
 /** The person marked a step. "sent" moves them on (an invitation also records it on the contact); "replied" takes the
  *  "If they replied -> Yes" path ahead (or ends it); "skipped" and "not_found" take them out of the sequence. */

@@ -125,6 +125,12 @@ describe("the session", () => {
     expect(t.invites_daily_limit).toBe(20); // never above 20
     expect(t.daily_limit).toBe(40);
   });
+  it("invitations come before profile visits, so visits never use up the day (BI_SERVER_LI_INVITES_FIRST_v1)", async () => {
+    const g: Graph = { start: "v", nodes: { v: { kind: "visit", next: "inv" }, inv: { kind: "invite", text: "Hi {first_name}", next: "end" }, end: { kind: "end" } } };
+    const rows = [...Array.from({ length: 6 }, (_, i) => row(i, "v")), row(20, "inv", TODD.id), row(21, "inv", TODD.id)];
+    const s = await session(fakeDb({ seqs: [{ ...SEQ, graph: g }], rows }), { now: MON_10AM, me: TODD, take: 4 });
+    expect(s.items.map((x: any) => x.kind)).toEqual(["invite", "invite", "visit", "visit"]);
+  });
   it("stops at 40 actions a day", async () => {
     const s = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", TODD.id)], counts: { today: 40 } }), { now: MON_10AM, me: TODD });
     expect(s.items).toHaveLength(0);
