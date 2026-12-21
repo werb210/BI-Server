@@ -152,6 +152,20 @@ export async function myCounts(db: Db, me: Me) {
   return { today: Number(r.today ?? 0), invitesToday: Number(r.invites_today ?? 0), invitesWeek: Number(r.invites_week ?? 0) };
 }
 
+/** BI_SERVER_LI_TODAY_v1 - what the autopilot did for this person today, read-only (claims nobody), so the portal can
+ *  show that LinkedIn is working: steps by kind, invitations, and how many people are lined up for their invitation. */
+export async function todaySummary(db: Db, me: Me) {
+  const prof = await myProfile(db, me);
+  const c = await myCounts(db, me);
+  const kinds: Record<string, number> = {};
+  for (const r of (await db.query(`SELECT kind, count(*)::int AS n FROM bi_li_actions WHERE outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY kind`, [me.id])).rows) kinds[String(r.kind)] = Number(r.n);
+  const waiting = (await db.query(
+    `SELECT count(*)::int AS n FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id AND s.status = 'active'
+      WHERE e.status = 'active' AND e.assigned_to IS NOT DISTINCT FROM $1 AND (e.node_id = 'invite' OR (s.graph->'nodes'->e.node_id->>'next') = 'invite')`, [me.id])).rows[0];
+  return { done_today: c.today, daily_limit: prof.actions_per_day, invites_today: c.invitesToday, invites_daily_limit: prof.invites_per_day,
+    invites_this_week: c.invitesWeek, weekly_invite_limit: WEEKLY_INVITE_LIMIT, kinds, lined_up_for_invite: Number(waiting?.n ?? 0) };
+}
+
 /** Moves everyone in these sequences through waits and if/then checks. An invitation to someone already invited or
  *  connected is passed over. */
 async function advanceAll(db: Db, seqs: any[], me: Me, now: Date): Promise<void> {
