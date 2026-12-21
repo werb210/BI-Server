@@ -112,7 +112,7 @@ async function revokeLenderKeys(lenderId: string): Promise<number> {
 }
 
 
-router.get("/admin/lenders", async (req, res) => { const inc = String(req.query?.include_inactive ?? "").toLowerCase(); const includeInactive = inc === "true" || inc === "1"; const where = includeInactive ? "" : "WHERE is_active = TRUE"; const r = await pool.query(`SELECT id, company_name, website_url, address_line1, city, province, postal_code, country, contact_full_name, contact_email, contact_phone_e164, is_active, created_at FROM bi_lenders ${where} ORDER BY company_name`); return ok(res, { lenders: r.rows }); });
+router.get("/admin/lenders", async (req, res) => { const inc = String(req.query?.include_inactive ?? "").toLowerCase(); const includeInactive = inc === "true" || inc === "1"; const where = includeInactive ? "" : "WHERE is_active = TRUE AND on_partner_list = TRUE"; /* BI_SERVER_LENDER_PARTNER_LIST_v1 - only lenders who signed up */ const r = await pool.query(`SELECT id, company_name, website_url, address_line1, city, province, postal_code, country, contact_full_name, contact_email, contact_phone_e164, is_active, created_at FROM bi_lenders ${where} ORDER BY company_name`); return ok(res, { lenders: r.rows }); });
 
 // BI_SERVER_BLOCK_v247_BI_API_FIXES_v1 -- staff portal lists referrers from
 // the Referrer page in the BI silo. Route was missing -> 404. The master
