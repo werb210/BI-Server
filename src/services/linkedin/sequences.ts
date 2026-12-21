@@ -99,7 +99,9 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
       [sequenceId, limit, start, ids.length ? ids : null, opts.me.id, opts.me.name ?? null]);
     return r0.rowCount ?? 0;
   }
-  const who = ids.length ? `c.id = ANY($5::uuid[])` : `${LENDER_SQL} ${opts.audience === "no_email" ? "AND coalesce(btrim(c.email), '') = ''" : ""}`;
+  // BI_SERVER_LI_EMAIL_RULE_v1 (Todd 2026-12-20) - people with an email get the email flow, never LinkedIn at the same time.
+  // They reach LinkedIn only through "after the email flow", once their emails have finished.
+  const who = `${ids.length ? `c.id = ANY($5::uuid[])` : LENDER_SQL} AND coalesce(btrim(c.email), '') = ''`;
   const params: unknown[] = [sequenceId, limit, start, opts.source ?? (ids.length ? "picked" : "crm")];
   if (ids.length) params.push(ids);
   const r = await db.query(
