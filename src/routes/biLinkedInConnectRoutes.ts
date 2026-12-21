@@ -14,7 +14,7 @@ import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
 import { connectionCount, importConnections } from "../services/linkedin/connections"; // BI_SERVER_LI_CONNECTIONS_v1
-import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, searchKey, sequenceForSearch, session } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
+import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, searchKey, sequenceForSearch, session, todaySummary } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -148,6 +148,7 @@ biLinkedInConnectRouter.post("/linkedin-connect/sequences/:id/enroll", wrapSeq(a
   const added = await enroll(pool as any, id, { me: me(req), audience: String(req.body?.audience ?? "lenders"), contactIds: Array.isArray(req.body?.contact_ids) ? req.body.contact_ids.map(String) : undefined, limit: Number(req.body?.limit) || undefined });
   res.json({ ok: true, data: { added } });
 }));
+biLinkedInConnectRouter.get("/linkedin-connect/today", wrapSeq(async (req, res) => { res.json({ ok: true, data: await todaySummary(pool as any, me(req)) }); })); // BI_SERVER_LI_TODAY_v1
 biLinkedInConnectRouter.get("/linkedin-connect/session", wrapSeq(async (req, res) => {
   res.json({ ok: true, data: await session(pool as any, { me: me(req), take: Number(req.query.take) || undefined }) });
 }));
