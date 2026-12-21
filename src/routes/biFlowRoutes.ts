@@ -17,7 +17,13 @@ import { cleanAttachmentIds, listCollateral, loadAttachments } from "../services
 import { PGI_HOLD_MESSAGE, pgiMarketingHeld } from "../lib/pgiMarketingHold";
 import { FLOW_PRESETS, presetByKey } from "../services/flows/flowPresets";
 
+import { greetingName } from "../services/personName";
+import { intakeUrl } from "../services/pgiRegister/register";
+import { withSignupToken } from "../workers/flowWorker";
+
 const router = express.Router();
+
+
 const isAdmin = (req: Request) => ["admin", "owner"].includes(String((req as any).user?.role ?? "").toLowerCase());
 const adminOnly = (req: Request, res: Response): boolean => {
   if (isAdmin(req)) return true;
@@ -53,6 +59,27 @@ const COUNTS_SQL = `
    WHERE f.status <> 'archived'`;
 
 // BI_SERVER_FLOW_ATTACHMENTS_v1 - the collateral PDFs a flow email can attach (from BF-Server).
+// BI_SERVER_FLOW_EMAIL_VIEW_v1 (Andrew, Todd 2026-12-20) - open a flow email from the contact card: the email as
+// that person received it (current wording, their merge fields), so staff can read it and reply.
+router.get("/flows/:id/emails/:key/for/:contactId", wrap(async (req, res) => {
+  const { id, key, contactId } = req.params as Record<string, string>;
+  if (!isFlowKey(key)) return void res.status(404).json({ ok: false, error: "not_found" });
+  const r = await pool.query(
+    `SELECT f.name, f.emails, f.from_name, f.link_url, f.booking_url, c.first_name, c.full_name, c.organization_name, c.email
+       FROM bi_flows f, bi_contacts c WHERE f.id::text = $1 AND c.id::text = $2`, [id, contactId]);
+  const row = r.rows[0];
+  const content = row ? (row.emails ?? {})[key] : null;
+  if (!row || !content?.subject) return void res.status(404).json({ ok: false, error: "not_found" });
+  const full = String(row.full_name ?? "").trim();
+  const merge = {
+    first_name: greetingName(row.first_name, full, row.organization_name), full_name: full, name: full,
+    company: String(row.organization_name ?? "").trim() || "your firm",
+    link: withSignupToken(String(row.link_url ?? ""), contactId), booking_link: String(row.booking_url ?? ""), email: String(row.email ?? ""),
+    intake_link: intakeUrl(contactId),
+  };
+  const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
+  res.json({ ok: true, data: { subject: mergeFields(String(content.subject), merge), html: withFooter(mergeFields(String(content.body ?? ""), merge), fromName), from_name: fromName, flow: row.name } });
+}));
 router.get("/flows/collateral", wrap(async (_req, res) => {
   try {
     res.json({ ok: true, items: await listCollateral() });
