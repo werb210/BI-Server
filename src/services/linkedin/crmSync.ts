@@ -10,6 +10,7 @@
 //   4. new connections, messages and reads keep arriving through the Unipile webhook as before.
 import { logger } from "../../platform/logger";
 import { listRelations, searchPeople, type LiUser } from "./unipile";
+import { takeReads } from "./readBudget";
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 const PAGE_PAUSE_MS = 6500;
@@ -71,6 +72,8 @@ export async function syncAccountConnections(db: Db, a: { user_id: string; accou
   let cursor = a.cursor;
   let seen = 0, pages = 0;
   for (; pages < MAX_PAGES_PER_RUN; pages++) {
+    // BI_SERVER_LI_READ_BUDGET_v1 - a few pages a day, none in an account's first two weeks.
+    if ((await takeReads(db, a.account_id, "relations", 1)) < 1) break;
     if (pages > 0) await sleep(opts.pause ?? PAGE_PAUSE_MS);
     const page = await listRelations(a.account_id, cursor, 100);
     for (const r of page.items) { if (await upsertConnection(db, a.user_id, r).catch(() => null)) seen++; }
@@ -79,7 +82,7 @@ export async function syncAccountConnections(db: Db, a: { user_id: string; accou
     if (!cursor || !page.items.length) break;
   }
   if (!cursor) await db.query(`UPDATE bi_li_unipile_accounts SET relations_synced_at = now(), relations_cursor = NULL WHERE user_id = $1`, [a.user_id]);
-  return { seen, pages: pages + 1, done: !cursor };
+  return { seen, pages, done: !cursor };
 }
 
 const LENDER_SQL = `(c.outreach_segment = 'lender' OR c.tags && ARRAY['lender','bank','credit_union']::text[] OR co.kind IN ('lender', 'bank'))`;
@@ -93,8 +96,9 @@ export async function findMissingProfiles(db: Db, accountId: string, limit = 25,
       ORDER BY c.updated_at DESC NULLS LAST LIMIT $1`, [limit]);
   let found = 0;
   for (const c of rows) {
+    if (!c.company) { await db.query(`UPDATE bi_contacts SET linkedin_lookup_at = now() WHERE id = $1::uuid`, [c.id]); continue; }
+    if ((await takeReads(db, accountId, "profile", 1)) < 1) break; // BI_SERVER_LI_READ_BUDGET_v1
     await db.query(`UPDATE bi_contacts SET linkedin_lookup_at = now() WHERE id = $1::uuid`, [c.id]);
-    if (!c.company) continue;
     const hits: LiUser[] = await searchPeople(accountId, `${c.full_name} ${c.company}`, 5).catch(() => []);
     const want = String(c.full_name).toLowerCase().split(/\s+/);
     const firm = String(c.company).toLowerCase().split(/\W+/).filter((w: string) => w.length > 3);
@@ -121,13 +125,13 @@ export async function crmSyncTick(db: Db): Promise<void> {
   try {
     const due = (await db.query(
       `SELECT user_id, account_id, relations_cursor AS cursor FROM bi_li_unipile_accounts
-        WHERE enabled AND (relations_cursor IS NOT NULL OR relations_synced_at IS NULL OR relations_synced_at < now() - interval '1 day')
+        WHERE enabled AND disconnected_at IS NULL AND (relations_cursor IS NOT NULL OR relations_synced_at IS NULL OR relations_synced_at < now() - interval '1 day')
         ORDER BY relations_synced_at NULLS FIRST LIMIT 1`)).rows[0];
     if (due) {
       const r = await syncAccountConnections(db, due);
       logger.info({ user: due.user_id, ...r }, "linkedin.crm_sync.connections");
       if (r.done) {
-        const n = await findMissingProfiles(db, due.account_id, 25).catch((err) => { logger.warn({ err: (err as Error)?.message }, "linkedin.crm_sync.lookup_failed"); return 0; });
+        const n = await findMissingProfiles(db, due.account_id, 10).catch((err) => { logger.warn({ err: (err as Error)?.message }, "linkedin.crm_sync.lookup_failed"); return 0; });
         logger.info({ user: due.user_id, found: n }, "linkedin.crm_sync.profiles");
       }
     }
