@@ -177,6 +177,11 @@ export function referralPhone(raw: unknown): string | null {
   return null;
 }
 
+/** BI_SERVER_REFERRAL_TAGS_v1 (Todd 2026-12-22) - a colleague named in an auto-reply gets the sender's tags, except the
+ *  ones that describe how the sender's own email was found: the colleague's address was written in the reply itself. */
+export function referralTags(tags: string[] | null | undefined): string[] {
+  return Array.from(new Set([...(tags ?? []).filter((t) => t !== "email_pattern"), "referred by auto-reply"]));
+}
 export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
   const src = await db.query(
     `SELECT id, company_id, tags, country, full_name, COALESCE(outreach_excluded, false) AS excluded FROM bi_contacts WHERE lower(btrim(email)) = $1 ORDER BY created_at LIMIT 1`, [rep.from]);
@@ -201,7 +206,7 @@ export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
       if (named.rowCount) continue;
     }
     const parts = name.split(/\s+/);
-    const tags = Array.from(new Set([...(orig.tags ?? []), "referred by auto-reply"]));
+    const tags = referralTags(orig.tags);
     const ins = await db.query(
       `INSERT INTO bi_contacts (full_name, first_name, last_name, email, phone_e164, company_id, tags, country, notes, source_first, outreach_status, outreach_updated_at)
        VALUES ($1, $2, $3, $4, $9, $5, $6::text[], $7, $8, 'auto-reply referral', 'cold', now()) RETURNING id`,
@@ -217,11 +222,16 @@ export async function addReferrals(db: Db, rep: FlowReply): Promise<number> {
     const phone = referralPhone(ref.phone);
     if (!name || !phone) continue;
     const exists = await db.query(
-      `SELECT 1 FROM bi_contacts WHERE phone_e164 = $1 OR (company_id IS NOT DISTINCT FROM $2 AND lower(btrim(full_name)) = lower($3)) LIMIT 1`,
-      [phone, orig.company_id, name]);
+      `SELECT 1 FROM bi_contacts WHERE phone_e164 = $1 OR (company_id IS NOT DISTINCT FROM $2 AND lower(btrim(full_name)) = lower($3))
+          -- BI_SERVER_REFERRAL_DEDUPE_v1 - "Kim Harford" is the same person as kimberlyharford@ named in a colleague's reply.
+          OR ($2::uuid IS NOT NULL AND company_id = $2 AND $4 <> '' AND length($5) >= 2
+              AND (lower(btrim(last_name)) = $4 AND lower(btrim(first_name)) LIKE $5 || '%'
+                   OR split_part(lower(btrim(email)), '@', 1) LIKE $5 || '%' || $4))
+          LIMIT 1`,
+      [phone, orig.company_id, name, (name.split(/\s+/).slice(1).join("") || "").toLowerCase().replace(/[^a-z]/g, ""), (name.split(/\s+/)[0] || "").toLowerCase().replace(/[^a-z]/g, "")]);
     if (exists.rowCount) continue;
     const parts = name.split(/\s+/);
-    const tags = Array.from(new Set([...(orig.tags ?? []), "referred by auto-reply"]));
+    const tags = referralTags(orig.tags);
     const ins = await db.query(
       `INSERT INTO bi_contacts (full_name, first_name, last_name, phone_e164, company_id, tags, country, notes, source_first, outreach_status, outreach_updated_at)
        VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, 'auto-reply referral', 'cold', now()) RETURNING id`,
