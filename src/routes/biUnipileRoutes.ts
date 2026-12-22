@@ -65,7 +65,11 @@ biUnipileRouter.put("/unipile/my-account", async (req, res) => {
   try { own = (await getProfile(accountId, "me"))?.id ?? null; } catch (err) { logger.warn({ err: (err as Error)?.message }, "unipile.own_profile_failed"); }
   await pool.query(
     `INSERT INTO bi_li_unipile_accounts (user_id, user_name, account_id, own_provider_id) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (user_id) DO UPDATE SET user_name = EXCLUDED.user_name, account_id = EXCLUDED.account_id, own_provider_id = coalesce(EXCLUDED.own_provider_id, bi_li_unipile_accounts.own_provider_id), enabled = true, updated_at = now()`,
+     ON CONFLICT (user_id) DO UPDATE SET user_name = EXCLUDED.user_name, account_id = EXCLUDED.account_id, own_provider_id = coalesce(EXCLUDED.own_provider_id, bi_li_unipile_accounts.own_provider_id), enabled = true, updated_at = now(),
+         -- BI_SERVER_RELINK_CLEARS_DISCONNECT_v1 - linking again with a working account clears the "Disconnected" warning at once.
+         warm_from = CASE WHEN $4::text IS NOT NULL AND bi_li_unipile_accounts.disconnected_at IS NOT NULL THEN now() ELSE bi_li_unipile_accounts.warm_from END,
+         disconnect_reason = CASE WHEN $4::text IS NOT NULL THEN NULL ELSE bi_li_unipile_accounts.disconnect_reason END,
+         disconnected_at = CASE WHEN $4::text IS NOT NULL THEN NULL ELSE bi_li_unipile_accounts.disconnected_at END`,
     [me, (String(req.body?.user_name ?? "").trim().slice(0, 120) || (forUser ? null : myName(req))), accountId, own]); // BI_SERVER_UNIPILE_NAME_v1 - the portal sends the name
   res.json({ ok: true, data: { account_id: accountId, checked: !!own } });
 });
