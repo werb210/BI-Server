@@ -121,14 +121,41 @@ async function videoAttachment(db: Db, videoId: string | null | undefined) {
 export const ALREADY_INVITED = /already[_ ]?invited|cannot[_ ]?resend|invitation[^.]*pending|pending[_ ]invitation/i;
 export const ALREADY_CONNECTED = /already[_ ]?connected|first[_ -]?degree|already a connection/i;
 
+// BI_SERVER_LI_SPREAD_v1 (2026-12-22) - one LinkedIn action at a time, spread over the working day (Dec 22: 14 invitations
+// went out in 12 minutes after 9 am, the kind of burst LinkedIn flags). The gap is the day's 7 hours divided by the
+// sender's daily allowance, never under 8 minutes, with a random part so the times do not look machine-made.
+export const WORKDAY_MINUTES = 7 * 60;
+export function gapMinutes(actionsPerDay: number, rand = Math.random()): number {
+  const base = Math.max(8, WORKDAY_MINUTES / Math.max(1, actionsPerDay));
+  return base * (0.7 + 0.6 * rand);
+}
+const nextAt = new Map<string, number>();
+export async function senderReady(db: Db, userId: string, now: Date, rand = Math.random()): Promise<boolean> {
+  const due = nextAt.get(userId);
+  if (due !== undefined) return now.getTime() >= due;
+  const r = (await db.query(
+    `SELECT (SELECT max(done_at) FROM bi_li_actions WHERE done_by = $1 AND outcome = 'sent') AS last,
+            (SELECT actions_per_day FROM bi_li_staff WHERE user_id = $1) AS per_day`, [userId])).rows[0] ?? {};
+  const last = r.last ? new Date(r.last).getTime() : 0;
+  const at = last + gapMinutes(Number(r.per_day) || 40, rand) * 60_000;
+  nextAt.set(userId, at);
+  return now.getTime() >= at;
+}
+async function planNext(db: Db, userId: string, now: Date) {
+  const r = (await db.query(`SELECT actions_per_day FROM bi_li_staff WHERE user_id = $1`, [userId])).rows[0];
+  nextAt.set(userId, now.getTime() + gapMinutes(Number(r?.actions_per_day) || 40) * 60_000);
+}
+export function _resetSpread() { nextAt.clear(); }
+
 /** Do one sender's due LinkedIn steps (at most `take` this pass). Email and task steps stay with the person. */
-export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number; task?: TaskFn | null } = {}) {
+export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number; task?: TaskFn | null; maxDone?: number } = {}) {
   const me: Me = { id: s.user_id, name: s.user_name };
   const out = { done: 0, failed: 0, left_for_person: 0 };
   const ses = await session(db, { me, now: opts.now, take: opts.take ?? 5 });
   if (!ses.open) return out;
   const autoSeqs = new Set((await db.query(`SELECT id::text FROM bi_li_sequences WHERE autopilot`)).rows.map((r) => r.id));
   for (const it of ses.items) {
+    if (opts.maxDone !== undefined && out.done >= opts.maxDone) break; // BI_SERVER_LI_SPREAD_v1
     if (!autoSeqs.has(it.sequence_id)) continue;
     if (it.kind === "email" || it.kind === "task") { out.left_for_person++; continue; }
     try {
@@ -412,7 +439,12 @@ export async function autopilotTick(db: Db, now = new Date(), task: TaskFn | nul
   if (!unipileConfigured()) return;
   await stopLinkedInOnEmailEngagement(db, task).catch((err) => logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.email_engagement_failed"));
   for (const s of await senders(db)) {
-    try { if (await accountDue(db, s.account_id, now)) await runSender(db, s, { now, take: 3, task }); }
+    try {
+      if (!(await accountDue(db, s.account_id, now))) continue;
+      if (!(await senderReady(db, s.user_id, now))) continue; // BI_SERVER_LI_SPREAD_v1
+      const r = await runSender(db, s, { now, take: 5, maxDone: 1, task });
+      if (r.done > 0 || r.failed > 0) await planNext(db, s.user_id, now);
+    }
     catch (err) { logger.warn({ user: s.user_id, err: (err as Error)?.message }, "linkedin.autopilot.sender_failed"); }
   }
   void continueIntakes(db); // BI_SERVER_LI_READ_BUDGET_v1 - Sales Navigator searches, a day's allowance at a time
