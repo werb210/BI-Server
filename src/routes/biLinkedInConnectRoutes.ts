@@ -14,7 +14,7 @@ import { verifyServiceToken } from "../platform/serviceTokens";
 import { requireStaffUser } from "../middleware/requireStaffUser";
 import { saveCapture, saveCaptureList } from "../services/linkedin/capture";
 import { connectionCount, importConnections } from "../services/linkedin/connections"; // BI_SERVER_LI_CONNECTIONS_v1
-import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, searchKey, sequenceForSearch, session, todaySummary } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
+import { OUTCOMES, cleanGraph, cleanSteps, defaultGraph, enroll, listSequences, markAccepted, markReplied, markStep, myProfile, pendingAccepts, saveMyProfile, perDay, INVITES_MAX, searchKey, sequenceForSearch, session, todaySummary } from "../services/linkedin/sequences"; // BI_SERVER_LINKEDIN_SEQUENCES_v1 BI_SERVER_LI_IF_THEN_v1
 import { STATUSES, connectWording, dailyQueue, lenderCompanies, normalizeLinkedInUrl, saveConnectWording, setLinkedInStatus } from "../services/linkedin/connectQueue";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -56,7 +56,7 @@ const wrapSeq = (fn: (req: Request, res: Response) => Promise<unknown>) => async
 biLinkedInConnectRouter.get("/linkedin-connect/sequences", wrapSeq(async (_req, res) => { res.json({ ok: true, data: await listSequences(pool as any) }); }));
 const me = (req: Request) => ({ id: userKey(req), name: myName(req) });
 // BI_SERVER_LI_CONNECTIONS_v1 - a sequence's own invitations a day (blank = no cap of its own), 0 to 20.
-const invitesCap = (v: unknown) => (v === null || v === undefined || v === "" ? null : Math.max(0, Math.min(20, Math.floor(Number(v) || 0))));
+const invitesCap = (v: unknown) => (v === null || v === undefined || v === "" ? null : Math.max(0, Math.min(INVITES_MAX, Math.floor(Number(v) || 0)))); // BI_SERVER_LI_HIGHER_LIMITS_v1
 // The flow from the builder (an if/then graph), or the older straight-line steps.
 const flowOf = (b: any) => (b?.graph !== undefined ? cleanGraph(b.graph) : b?.steps !== undefined ? cleanSteps(b.steps) : null);
 const searchOf = (v: unknown) => { const t = String(v ?? "").trim(); if (!t) return { ok: true as const, url: null }; return searchKey(t) ? { ok: true as const, url: t.slice(0, 2000) } : { ok: false as const }; };

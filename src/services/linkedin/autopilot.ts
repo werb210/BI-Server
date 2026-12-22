@@ -118,6 +118,11 @@ async function videoAttachment(db: Db, videoId: string | null | undefined) {
   return { content: Buffer.from(v.content).toString("base64"), content_type: v.content_type, filename: `${String(v.name).replace(/[^\w.-]+/g, "_").slice(0, 60) || "video"}.${ext}` };
 }
 
+/** BI_SERVER_LI_HIGHER_LIMITS_v1 - LinkedIn's own weekly invitation limit: stop inviting for this sender until tomorrow
+ *  (their other steps carry on) instead of marking the person skipped. */
+export const INVITE_LIMIT = /(weekly|invitation)[^.]{0,30}limit|limit[_ ]?(exceeded|reached)|too many (invitations|requests)/i;
+const invitePause = new Map<string, number>();
+export function _resetInvitePause() { invitePause.clear(); }
 export const ALREADY_INVITED = /already[_ ]?invited|cannot[_ ]?resend|invitation[^.]*pending|pending[_ ]invitation/i;
 export const ALREADY_CONNECTED = /already[_ ]?connected|first[_ -]?degree|already a connection/i;
 
@@ -126,7 +131,7 @@ export const ALREADY_CONNECTED = /already[_ ]?connected|first[_ -]?degree|alread
 // sender's daily allowance, never under 8 minutes, with a random part so the times do not look machine-made.
 export const WORKDAY_MINUTES = 7 * 60;
 export function gapMinutes(actionsPerDay: number, rand = Math.random()): number {
-  const base = Math.max(8, WORKDAY_MINUTES / Math.max(1, actionsPerDay));
+  const base = Math.max(4, WORKDAY_MINUTES / Math.max(1, actionsPerDay));
   return base * (0.7 + 0.6 * rand);
 }
 const nextAt = new Map<string, number>();
@@ -155,6 +160,7 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
   if (!ses.open) return out;
   const autoSeqs = new Set((await db.query(`SELECT id::text FROM bi_li_sequences WHERE autopilot`)).rows.map((r) => r.id));
   for (const it of ses.items) {
+    if (it.kind === "invite" && (invitePause.get(s.user_id) ?? 0) > Date.now()) continue; // BI_SERVER_LI_HIGHER_LIMITS_v1
     if (opts.maxDone !== undefined && out.done >= opts.maxDone) break; // BI_SERVER_LI_SPREAD_v1
     if (!autoSeqs.has(it.sequence_id)) continue;
     if (it.kind === "email" || it.kind === "task") { out.left_for_person++; continue; }
@@ -187,6 +193,11 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
       // BI_SERVER_LI_HAND_INVITES_v1 - invited or connected by hand already: keep them in the sequence (waiting for the
       // acceptance, or on to the after-acceptance message) instead of taking them out.
       if (it.kind === "invite" && err instanceof UnipileError && ALREADY_CONNECTED.test(msg)) { await markAccepted(db, it.enrollment_id, me).catch(() => undefined); out.failed--; continue; }
+      if (it.kind === "invite" && err instanceof UnipileError && INVITE_LIMIT.test(msg) && !ALREADY_INVITED.test(msg)) {
+        invitePause.set(s.user_id, Date.now() + 18 * 3_600_000); out.failed--;
+        logger.warn({ user: s.user_id, err: msg.slice(0, 200) }, "linkedin.autopilot.invite_limit_reached");
+        continue;
+      }
       if (it.kind === "invite" && err instanceof UnipileError && ALREADY_INVITED.test(msg)) { await markStep(db, it.enrollment_id, "sent", me, null).catch(() => undefined); out.failed--; continue; }
       logger.warn({ step: it.kind, contact: it.contact_id, err: msg }, "linkedin.autopilot.step_failed");
       await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);

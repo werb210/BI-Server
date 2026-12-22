@@ -10,8 +10,13 @@ import { advance, cleanGraph, defaultGraph, graphFromSteps, isAction, nextOf, no
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 export type Me = { id: string | null; name: string | null };
 export const SESSION_WINDOW: SendWindow = { startHour: 9, endHour: 16, weekdaysOnly: true };
-export const MAX_PER_DAY = 40;          // actions per person per day
-export const INVITES_PER_DAY = 20;      // invitations per person per day (Todd: "20 invites a day each")
+// BI_SERVER_LI_HIGHER_LIMITS_v1 (Todd 2026-12-22) - his mature account runs 50 invitations and 100 actions a day; new
+// staff still start at 20 and 40, and each person's own numbers are set on their row in bi_li_staff.
+export const MAX_PER_DAY = 100;         // most actions per person per day
+export const DEFAULT_ACTIONS = 40;      // a new person's actions per day
+export const INVITES_MAX = 50;          // most invitations per person per day
+export const INVITES_PER_DAY = 20;      // a new person's invitations per day (Todd: "20 invites a day each")
+export const WEEKLY_INVITES_MAX = 250;
 export const DEFAULT_PER_DAY = 35;
 export const OUTCOMES = ["sent", "skipped", "not_found", "replied"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
@@ -121,20 +126,21 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
 
 /** BI_SERVER_LI_MY_LIMITS_v1 - my own limits and name (set from the portal). Never above LinkedIn-safe maximums. */
 export async function myProfile(db: Db, me: Me) {
-  const r = me.id ? (await db.query(`SELECT name, invites_per_day, actions_per_day FROM bi_li_staff WHERE user_id = $1`, [me.id])).rows[0] : undefined;
+  const r = me.id ? (await db.query(`SELECT name, invites_per_day, actions_per_day, weekly_invites FROM bi_li_staff WHERE user_id = $1`, [me.id])).rows[0] : undefined;
   return {
     name: (r?.name as string | null) ?? me.name ?? null,
-    invites_per_day: Math.max(0, Math.min(INVITES_PER_DAY, Number(r?.invites_per_day ?? INVITES_PER_DAY))),
-    actions_per_day: Math.max(1, Math.min(MAX_PER_DAY, Number(r?.actions_per_day ?? MAX_PER_DAY))),
+    invites_per_day: Math.max(0, Math.min(INVITES_MAX, Number(r?.invites_per_day ?? INVITES_PER_DAY))),
+    actions_per_day: Math.max(1, Math.min(MAX_PER_DAY, Number(r?.actions_per_day ?? DEFAULT_ACTIONS))),
+    weekly_invites: Math.max(0, Math.min(WEEKLY_INVITES_MAX, Number(r?.weekly_invites ?? WEEKLY_INVITE_LIMIT))),
   };
 }
 export async function saveMyProfile(db: Db, me: Me, b: { name?: unknown; invites_per_day?: unknown; actions_per_day?: unknown }) {
   if (!me.id) return null;
   const name = typeof b.name === "string" && b.name.trim() ? b.name.trim().slice(0, 120) : null;
-  const inv = b.invites_per_day === undefined ? null : Math.max(0, Math.min(INVITES_PER_DAY, Math.floor(Number(b.invites_per_day) || 0)));
-  const act = b.actions_per_day === undefined ? null : Math.max(1, Math.min(MAX_PER_DAY, Math.floor(Number(b.actions_per_day) || MAX_PER_DAY)));
+  const inv = b.invites_per_day === undefined ? null : Math.max(0, Math.min(INVITES_MAX, Math.floor(Number(b.invites_per_day) || 0)));
+  const act = b.actions_per_day === undefined ? null : Math.max(1, Math.min(MAX_PER_DAY, Math.floor(Number(b.actions_per_day) || DEFAULT_ACTIONS)));
   await db.query(
-    `INSERT INTO bi_li_staff (user_id, name, invites_per_day, actions_per_day) VALUES ($1, $2, coalesce($3, ${INVITES_PER_DAY}), coalesce($4, ${MAX_PER_DAY}))
+    `INSERT INTO bi_li_staff (user_id, name, invites_per_day, actions_per_day) VALUES ($1, $2, coalesce($3, ${INVITES_PER_DAY}), coalesce($4, ${DEFAULT_ACTIONS}))
      ON CONFLICT (user_id) DO UPDATE SET name = coalesce($2, bi_li_staff.name), invites_per_day = coalesce($3, bi_li_staff.invites_per_day),
        actions_per_day = coalesce($4, bi_li_staff.actions_per_day), updated_at = now()`, [me.id, name, inv, act]);
   if (name) await db.query(
@@ -163,7 +169,7 @@ export async function todaySummary(db: Db, me: Me) {
     `SELECT count(*)::int AS n FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id AND s.status = 'active'
       WHERE e.status = 'active' AND e.assigned_to IS NOT DISTINCT FROM $1 AND (e.node_id = 'invite' OR (s.graph->'nodes'->e.node_id->>'next') = 'invite')`, [me.id])).rows[0];
   return { done_today: c.today, daily_limit: prof.actions_per_day, invites_today: c.invitesToday, invites_daily_limit: prof.invites_per_day,
-    invites_this_week: c.invitesWeek, weekly_invite_limit: WEEKLY_INVITE_LIMIT, kinds, lined_up_for_invite: Number(waiting?.n ?? 0) };
+    invites_this_week: c.invitesWeek, weekly_invite_limit: prof.weekly_invites, kinds, lined_up_for_invite: Number(waiting?.n ?? 0) };
 }
 
 /** Moves everyone in these sequences through waits and if/then checks. An invitation to someone already invited or
@@ -212,11 +218,11 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   const seqs = all.filter((s) => mine(s, me)).map((s) => ({ ...s, g: graphOf(s) }));
   const c = await myCounts(db, me);
   const base = { open: isSendableAt(now, SESSION_WINDOW), hours: "Monday to Friday, 9 am to 4 pm", done_today: c.today, daily_limit: prof.actions_per_day,
-    invites_today: c.invitesToday, invites_daily_limit: prof.invites_per_day, invites_this_week: c.invitesWeek, weekly_invite_limit: WEEKLY_INVITE_LIMIT, sequences: seqs.length };
+    invites_today: c.invitesToday, invites_daily_limit: prof.invites_per_day, invites_this_week: c.invitesWeek, weekly_invite_limit: prof.weekly_invites, sequences: seqs.length };
   const room = Math.max(0, prof.actions_per_day - c.today);
   if (!base.open || !seqs.length || room === 0) return { ...base, items: [] as any[] };
   await advanceAll(db, seqs, me, now);
-  const inviteRoom = Math.max(0, Math.min(prof.invites_per_day - c.invitesToday, WEEKLY_INVITE_LIMIT - c.invitesWeek));
+  const inviteRoom = Math.max(0, Math.min(prof.invites_per_day - c.invitesToday, prof.weekly_invites - c.invitesWeek));
   const take = Math.min(room, Math.max(1, Math.floor(Number(opts.take) || 10)));
   const byId = new Map(seqs.map((s) => [s.id, s]));
   const { rows } = await db.query(

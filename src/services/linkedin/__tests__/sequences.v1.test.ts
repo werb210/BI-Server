@@ -97,9 +97,9 @@ const row = (i: number, node = "inv", assigned: string | null = null) => ({ enro
 
 describe("the session", () => {
   it("40 actions a day, 20 invitations a day each", () => {
-    expect(MAX_PER_DAY).toBe(40);
+    expect(MAX_PER_DAY).toBe(100); // BI_SERVER_LI_HIGHER_LIMITS_v1 - most a person can be set to
     expect(INVITES_PER_DAY).toBe(20);
-    expect(perDay(500)).toBe(40);
+    expect(perDay(500)).toBe(100);
   });
   it("is closed on weekends and after 4 pm", async () => {
     for (const t of [SAT, MON_5PM]) {
@@ -122,8 +122,11 @@ describe("the session", () => {
     expect(s.invites_daily_limit).toBe(10);
     expect(s.items).toHaveLength(2);
     const t = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", ANDREW.id)], staff: { name: "Andrew Polturak", invites_per_day: 99, actions_per_day: 99 } }), { now: MON_10AM, me: { id: ANDREW.id, name: null } });
-    expect(t.invites_daily_limit).toBe(20); // never above 20
-    expect(t.daily_limit).toBe(40);
+    expect(t.invites_daily_limit).toBe(50); // never above 50
+    expect(t.daily_limit).toBe(99);
+    const u = await session(fakeDb({ seqs: [SEQ], rows: [row(1, "m2", ANDREW.id)], staff: { name: "Andrew Polturak", invites_per_day: 500, actions_per_day: 500 } }), { now: MON_10AM, me: { id: ANDREW.id, name: null } });
+    expect(u.invites_daily_limit).toBe(50);
+    expect(u.daily_limit).toBe(100);
   });
   it("invitations come before profile visits, so visits never use up the day (BI_SERVER_LI_INVITES_FIRST_v1)", async () => {
     const g: Graph = { start: "v", nodes: { v: { kind: "visit", next: "inv" }, inv: { kind: "invite", text: "Hi {first_name}", next: "end" }, end: { kind: "end" } } };
