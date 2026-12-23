@@ -106,7 +106,9 @@ export async function sendBiMarketingEmail(message: SendgridMessage): Promise<Se
     // webhook points) passes its opens, clicks and bounces on to BI-Server.
     customArgs: { ...(message.customArgs ?? {}), bi_mkt: "1" },
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
-    ...(message.transactional ? { trackingSettings: { subscriptionTracking: { enable: false } } } : {}),
+    // BI_SERVER_TRANSACTIONAL_BYPASS_UNSUB_v1 (Dec 23) - staff copies and confirmations are not marketing: an address
+    // that once unsubscribed (andrew.p@ on the PGI register) must still get them.
+    ...(message.transactional ? { trackingSettings: { subscriptionTracking: { enable: false } }, mailSettings: { bypassUnsubscribeManagement: { enable: true } } } : {}),
     // BI_SERVER_BRM_UNSUBSCRIBE_GROUP_v1 - the group's link replaces SendGrid's account-wide one.
     ...(group ? { asm: { groupId: group }, trackingSettings: { subscriptionTracking: { enable: false } } } : {}),
   });

@@ -314,7 +314,7 @@ export async function funnel(db: Db, since?: Date | null) {
     `SELECT count(*) FILTER (WHERE e.stage = 'replied')::int AS unanswered,
             count(*) FILTER (WHERE e.stage = 'replied' AND COALESCE(e.last_reply_at, e.replied_at) < now() - interval '1 day')::int AS unanswered_day,
             count(*) FILTER (WHERE e.stage = 'follow_up')::int AS follow_up,
-            round(avg(extract(epoch FROM (e.responded_at - e.replied_at)) / 3600) FILTER (WHERE e.responded_at > e.replied_at)::numeric, 1) AS avg_reply_hours
+            round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM (e.responded_at - e.replied_at)) / 3600) FILTER (WHERE e.responded_at > e.replied_at))::numeric, 1) AS avg_reply_hours /* BI_SERVER_REPLY_TIME_MEDIAN_v1: median, so one late follow-up does not set the figure */
        FROM bi_engagement e ${w}`, p);
   return { total: total.rows[0], byFlow: byFlow.rows, replyKinds: kinds.rows, leaks: leaks.rows[0] };
 }
