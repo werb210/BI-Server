@@ -27,6 +27,12 @@ export { cleanGraph, defaultGraph };
 export const PERSON_SQL = `lower(btrim(coalesce(${NAME_SQL}, ''))) NOT IN (lower(btrim(coalesce(co.operating_name, ''))), lower(btrim(coalesce(co.legal_name, ''))), lower(btrim(coalesce(c.organization_name, ''))))`;
 const LENDER_SQL = `(c.outreach_segment = 'lender' OR c.promoted_lender_id IS NOT NULL OR c.tags && ARRAY['lender','bank','credit_union']::text[]
   OR co.kind IN ('lender', 'bank') OR co.tags && ARRAY['lender','bank','credit_union']::text[])`;
+// BI_SERVER_LI_TITLE_FIT_v1 (Todd 2026-12-23) - people from the CRM are invited only when their job title fits a lender
+// (Dec 23: invitations went to a "community builder", a housing trust CEO and a sales director). People already invited
+// keep their later steps; a Sales Navigator search or hand-picked people are not filtered (the search already is).
+export const TITLE_FIT_RE = "(lend|loan|credit|sba|bank|underwrit|commercial|financ|capital|portfolio|treasury|mortgage|leasing|factoring|cfo|risk)";
+export const TITLE_FIT_SQL = `coalesce(c.title, '') ~* '${TITLE_FIT_RE}'`;
+export const titleFits = (t: string | null | undefined) => new RegExp(TITLE_FIT_RE, "i").test(t ?? "");
 export const perDay = (n: unknown) => Math.max(1, Math.min(MAX_PER_DAY, Math.floor(Number(n) || DEFAULT_PER_DAY)));
 
 /** Earlier straight-line steps (kept so an old saved sequence can still be edited): one invitation, messages after it. */
@@ -106,7 +112,7 @@ export async function enroll(db: Db, sequenceId: string, opts: { audience?: stri
   }
   // BI_SERVER_LI_EMAIL_RULE_v1 (Todd 2026-12-20) - people with an email get the email flow, never LinkedIn at the same time.
   // They reach LinkedIn only through "after the email flow", once their emails have finished.
-  const who = `${ids.length ? `c.id = ANY($5::uuid[])` : LENDER_SQL} AND coalesce(btrim(c.email), '') = ''`;
+  const who = `${ids.length ? `c.id = ANY($5::uuid[])` : `${LENDER_SQL} AND ${TITLE_FIT_SQL}`} AND coalesce(btrim(c.email), '') = ''`;
   const params: unknown[] = [sequenceId, limit, start, opts.source ?? (ids.length ? "picked" : "crm")];
   if (ids.length) params.push(ids);
   const r = await db.query(
@@ -225,18 +231,23 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   const inviteRoom = Math.max(0, Math.min(prof.invites_per_day - c.invitesToday, prof.weekly_invites - c.invitesWeek));
   const take = Math.min(room, Math.max(1, Math.floor(Number(opts.take) || 10)));
   const byId = new Map(seqs.map((s) => [s.id, s]));
+  // BI_SERVER_LI_SEQ_FAIR_SHARE_v1 (Dec 23) - up to 300 people from EACH sequence. One overall LIMIT 400 filled up with the
+  // oldest sequence (2,505 CRM people), so once that sequence hit its 10 invitations, "PGI lenders and banks" got none.
   const { rows } = await db.query(
-    `SELECT e.id::text AS enrollment_id, e.node_id, e.assigned_to, s.id::text AS sequence_id, s.name AS sequence,
+    `SELECT * FROM (
+     SELECT e.id::text AS enrollment_id, e.node_id, e.assigned_to, s.id::text AS sequence_id, s.name AS sequence,
             c.id::text AS contact_id, ${NAME_SQL} AS name, c.first_name, c.title, c.email, c.linkedin_url, c.linkedin_sales_url, c.linkedin_status, ${COMPANY_SQL} AS company,
-            CASE WHEN ${LENDER_SQL} THEN 0 ELSE 1 END AS rank
+            CASE WHEN ${LENDER_SQL} THEN 0 ELSE 1 END AS rank, e.created_at,
+            row_number() OVER (PARTITION BY e.sequence_id ORDER BY (e.assigned_to IS NULL), CASE WHEN ${LENDER_SQL} THEN 0 ELSE 1 END, e.created_at) AS seq_pos
        FROM bi_li_enrollments e
        JOIN bi_li_sequences s ON s.id = e.sequence_id AND s.status = 'active'
        JOIN bi_contacts c ON c.id = e.contact_id
        LEFT JOIN bi_companies co ON co.id = c.company_id
       WHERE e.status = 'active' AND e.sequence_id = ANY($1::uuid[]) AND (e.assigned_to IS NULL OR e.assigned_to = $2)
         AND coalesce(c.outreach_excluded, false) = false AND ${PERSON_SQL}
-      ORDER BY (e.assigned_to IS NULL), rank, e.created_at
-      LIMIT 400`, [seqs.map((s) => s.id), me.id]);
+        AND (e.source IS DISTINCT FROM 'crm' OR coalesce(e.step, 0) > 0 OR ${TITLE_FIT_SQL})
+     ) q WHERE q.seq_pos <= 300
+      ORDER BY (q.assigned_to IS NULL), q.rank, q.created_at`, [seqs.map((s) => s.id), me.id]);
   const due = rows.map((r) => ({ r, n: byId.get(r.sequence_id)!.g.nodes[r.node_id] }))
     .filter(({ n }) => n && isAction(n.kind))
     .sort((a, b) => order(a.n!.kind) - order(b.n!.kind));
