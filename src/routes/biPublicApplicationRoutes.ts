@@ -735,7 +735,7 @@ const publicDocUpload_v66 = multer({
   },
 });
 
-function publicDocUploadFiles(req: any, res: any, next: any) {
+export function publicDocUploadFiles(req: any, res: any, next: any) {
   publicDocUpload_v66.array("files", PUBLIC_UPLOAD_MAX_FILES)(req, res, (err: unknown) => {
     if (!err) return next();
     if (err instanceof MimeNotAllowedError) return res.status(400).json({ error: "mime_not_allowed" });
