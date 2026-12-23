@@ -13,7 +13,7 @@ import { pool } from "../db";
 import { logger } from "../platform/logger";
 import { ipRateLimit } from "../lib/ipRateLimit";
 import { sendBiMarketingEmail } from "../services/biSendgridService";
-import { runWeeklyTick, saveWeeklySettings, sendWeekly, weeklySettings } from "../services/pgiRegister/weekly"; // BI_SERVER_REGISTER_WEEKLY_v1
+import { deliveryFor, runWeeklyTick, saveWeeklySettings, sendWeekly, weeklySettings } from "../services/pgiRegister/weekly"; // BI_SERVER_REGISTER_WEEKLY_v1
 import {
   cleanAnswers, contactFromIntakeToken, hashToken, intakeProblems, intakeUrl, newReportToken, openReportLink, registerReport, repContacts, syncRegister,
   type Db,
@@ -53,7 +53,8 @@ const emailOk = (v: unknown) => { const x = String(v ?? "").trim().toLowerCase()
 pgiRegisterStaffRouter.get("/pgi-register/weekly", wrap(async (_req, res) => {
   const [s, sends] = await Promise.all([weeklySettings(db()),
     db().query(`SELECT sent_at, to_address, cc_address, firms, new_firms, is_test FROM bi_pgi_register_sends ORDER BY sent_at DESC LIMIT 12`)]);
-  res.json({ ok: true, settings: s, sends: sends.rows });
+  const delivery = await deliveryFor(db(), sends.rows.slice(0, 4)).catch((err) => { logger.warn({ err: (err as Error)?.message }, "bi.pgi_register.delivery_lookup_failed"); return []; }); // BI_SERVER_REGISTER_WEEKLY_v4
+  res.json({ ok: true, settings: s, sends: sends.rows.map((r: any, i: number) => ({ ...r, delivery: delivery[i] ?? null })) });
 }));
 pgiRegisterStaffRouter.put("/pgi-register/weekly", wrap(async (req, res) => {
   if (!isAdmin(req)) return res.status(403).json({ ok: false, error: "admin_only", message: "Only an Admin can change this." });
