@@ -2,7 +2,7 @@
 // database answers by SQL content.
 import { describe, expect, it } from "vitest";
 import { advance, cleanGraph, defaultGraph, graphFromSteps, nodeForStep, replyTarget, type Graph } from "../sequenceGraph";
-import { INVITES_PER_DAY, MAX_PER_DAY, enroll, cleanSteps, markAccepted, markReplied, markStep, perDay, searchKey, session } from "../sequences";
+import { INVITES_PER_DAY, MAX_PER_DAY, TITLE_FIT_SQL, enroll, titleFits, cleanSteps, markAccepted, markReplied, markStep, perDay, searchKey, session } from "../sequences";
 
 const MON_10AM = new Date("2026-12-14T16:00:00Z"); // Monday 10:00 in Regina (UTC-6)
 const SAT = new Date("2026-12-12T16:00:00Z");
@@ -79,7 +79,7 @@ function fakeDb(o: { perSeq?: any[]; enrollSeq?: any; staff?: any; seqs?: any[];
     if (sql.includes("FROM bi_li_sequences WHERE status = 'active'")) return { rows: o.seqs ?? [] };
     if (sql.includes("FROM bi_li_actions WHERE outcome = 'sent' AND done_by")) return { rows: [{ today: 0, invites_today: 0, invites_week: 0, ...o.counts }] };
     if (sql.includes("c.linkedin_status_at, coalesce(btrim(c.email)")) return { rows: o.facts ?? [] };
-    if (sql.includes("ORDER BY (e.assigned_to IS NULL), rank")) return { rows: o.rows ?? [] };
+    if (sql.includes("WHERE q.seq_pos <= 300")) return { rows: o.rows ?? [] };
     if (sql.includes("SET assigned_to = $2, assigned_name = $3 WHERE id = $1::uuid AND assigned_to IS NULL")) {
       const taken = o.claimedBy?.[String(params[0])]; return { rows: [], rowCount: taken ? 0 : 1 };
     }
@@ -143,7 +143,7 @@ describe("the session", () => {
     const s = await session(db, { now: MON_10AM, me: TODD });
     expect(s.items.map((x: any) => x.enrollment_id)).toEqual(["e2"]);
     // only my own or unclaimed people are even looked at
-    expect(db.calls.find((c) => c.sql.includes("ORDER BY (e.assigned_to IS NULL), rank"))!.params[1]).toBe(TODD.id);
+    expect(db.calls.find((c) => c.sql.includes("WHERE q.seq_pos <= 300"))!.params[1]).toBe(TODD.id);
   });
   it("only sequences I'm on the team for", async () => {
     const s = await session(fakeDb({ seqs: [{ ...SEQ, team: [ANDREW] }], rows: [row(1)] }), { now: MON_10AM, me: TODD });
@@ -230,5 +230,29 @@ describe("Sales Navigator search link", () => {
     const d = "https://www.linkedin.com/sales/search/people?query=(recentSearchParam%3A(id%3A999%2CdoLogHistory%3Atrue)%2Ckeywords%3ASBA)&page=3";
     expect(searchKey(c)).toBe(searchKey(d));
     expect(searchKey("https://evil.com/sales/search/people?query=x")).toBeNull();
+  });
+});
+
+// BI_SERVER_LI_TITLE_FIT_v1 / BI_SERVER_LI_SEQ_FAIR_SHARE_v1 (Todd 2026-12-23)
+describe("CRM people are invited only when their title fits a lender", () => {
+  it("keeps lender titles and drops the Dec 23 misfits", () => {
+    for (const t of ["VP SBA Business Lending Specialist", "Group Head Canadian Banking", "SVP, Credit Risk", "Chief Risk Officer", "President of Voyager Lending", "Commercial Loan Officer", "CFO"]) expect(titleFits(t)).toBe(true);
+    for (const t of ["Passionate community builder", "Director, Sales & Marketing", "VP - Business Development at Colusa Indian Energy", "Growth Focused Leader | Changemaker | CEO", "CEO Housing Trust Fund", null, ""]) expect(titleFits(t)).toBe(false);
+  });
+  it("adding from the CRM filters by title; hand-picked people are not filtered", async () => {
+    const db = fakeDb({ enrollSeq: { graph: TODDS } });
+    await enroll(db, "11111111-1111-1111-1111-111111111111", {});
+    expect(db.calls.find((c) => c.sql.includes("INSERT INTO bi_li_enrollments"))!.sql).toContain(TITLE_FIT_SQL);
+    const db2 = fakeDb({ enrollSeq: { graph: TODDS } });
+    await enroll(db2, "11111111-1111-1111-1111-111111111111", { contactIds: ["22222222-2222-2222-2222-222222222222"] });
+    expect(db2.calls.find((c) => c.sql.includes("INSERT INTO bi_li_enrollments"))!.sql).not.toContain(TITLE_FIT_SQL);
+  });
+  it("the day's queue skips CRM people whose title doesn't fit (unless already invited) and takes up to 300 from each sequence", async () => {
+    const db = fakeDb({ seqs: [SEQ], rows: [row(1)] });
+    await session(db, { now: MON_10AM, me: TODD });
+    const q = db.calls.find((c) => c.sql.includes("WHERE q.seq_pos <= 300"))!.sql;
+    expect(q).toContain(`e.source IS DISTINCT FROM 'crm' OR coalesce(e.step, 0) > 0 OR ${TITLE_FIT_SQL}`);
+    expect(q).toContain("PARTITION BY e.sequence_id");
+    expect(q).not.toContain("LIMIT 400");
   });
 });
