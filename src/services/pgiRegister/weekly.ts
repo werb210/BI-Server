@@ -43,6 +43,7 @@ export function registerCsv(rows: any[]): string {
 }
 
 export type Mailer = (m: { to: string; subject: string; html: string; text: string; transactional: true; replyTo?: string;
+  cc?: string[]; fromEmail?: string; fromName?: string; customArgs?: Record<string, string>;
   attachments: Array<{ content: string; filename: string; type: string; disposition: "attachment" }> }) => Promise<unknown>;
 
 // BI_SERVER_REGISTER_WEEKLY_v3 (Todd 2026-12-17) - easier to use: a summary at the top, the week's firms as a table
@@ -148,9 +149,15 @@ export async function sendWeekly(db: Db, mail: Mailer, opts: { to: string; cc: s
   const attachments = [{ content: workbook.toString("base64"), filename: fileName, type: XLSX_TYPE, disposition: "attachment" as const }];
   // BI_SERVER_REGISTER_WEEKLY_v2 - the copy line may list several people (Todd and Andrew), comma-separated.
   const copies = String(opts.cc ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-  for (const addr of [opts.to, ...copies]) {
-    await mail({ to: addr, subject, html, text, transactional: true, replyTo: copies[0], attachments });
-  }
+  // BI_SERVER_REGISTER_WEEKLY_v4 (Todd 2026-12-23) - the Dec 18 email reached Todd but not Craig. Now ONE email goes to
+  // PGI America with Todd and Andrew copied on it (so everyone sees who received it and a reply reaches all), sent from
+  // the first copy address when it is a boreal.financial person rather than the marketing sender, and tagged so
+  // SendGrid's delivered / bounced / dropped events for it are tied back to this send and shown on the register page.
+  const sender = copies.find((x) => /@boreal\.financial$/i.test(x));
+  await mail({ to: opts.to, ...(copies.length ? { cc: copies.filter((x) => x.toLowerCase() !== opts.to.toLowerCase()) } : {}),
+    subject, html, text, transactional: true, replyTo: copies[0],
+    ...(sender ? { fromEmail: sender, fromName: "Boreal Risk Management" } : {}),
+    customArgs: { bi_register: opts.test ? "test" : "1" }, attachments });
   await db.query(`INSERT INTO bi_pgi_register_sends (to_address, cc_address, firms, new_firms, is_test, week_key) VALUES ($1, $2, $3, $4, $5, $6)`,
     [opts.to, opts.cc, rows.length, fresh.length, opts.test, opts.weekKey]);
   return { firms: rows.length, newFirms: fresh.length };
@@ -166,4 +173,24 @@ export async function runWeeklyTick(db: Db, mail: Mailer, now = new Date()): Pro
   if (done.rows.length) return false;
   await sendWeekly(db, mail, { to: s.to_address, cc: s.cc_address, now, test: false, weekKey: key });
   return true;
+}
+
+/** BI_SERVER_REGISTER_WEEKLY_v4 - what SendGrid reported for each recent send, per address: the last of delivered,
+ *  deferred, bounce, dropped or blocked within two days of the send. */
+export async function deliveryFor(db: Db, sends: Array<{ sent_at: string; to_address: string; cc_address: string | null }>): Promise<Array<Array<{ email: string; status: string; at: string | null; reason: string | null }>>> {
+  const out = [];
+  for (const s of sends) {
+    const addrs = [s.to_address, ...String(s.cc_address ?? "").split(",")].map((x) => x.trim().toLowerCase()).filter((x) => /@/.test(x));
+    const r = addrs.length ? await db.query(
+      `SELECT DISTINCT ON (lower(email)) lower(email) AS email, event_type, created_at, detail FROM bi_marketing_send_events
+        WHERE lower(email) = ANY($1::text[]) AND created_at BETWEEN $2::timestamptz - interval '5 minutes' AND $2::timestamptz + interval '2 days'
+          AND event_type IN ('delivered','deferred','bounce','dropped','blocked','processed')
+        ORDER BY lower(email), CASE event_type WHEN 'bounce' THEN 0 WHEN 'dropped' THEN 0 WHEN 'blocked' THEN 0 WHEN 'delivered' THEN 1 WHEN 'deferred' THEN 2 ELSE 3 END, created_at DESC`,
+      [addrs, s.sent_at]) : { rows: [] };
+    const by = new Map(r.rows.map((x: any) => [x.email, x]));
+    out.push(addrs.map((email) => { const x: any = by.get(email);
+      let reason: string | null = null; try { reason = x ? (JSON.parse(x.detail ?? "{}").reason ?? null) : null; } catch { reason = null; }
+      return { email, status: x ? String(x.event_type) : "no report", at: x ? String(x.created_at) : null, reason }; }));
+  }
+  return out;
 }

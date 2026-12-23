@@ -29,7 +29,11 @@ describe("weekly registration email to PGI America", () => {
     const db = fakeDb({ settings: { enabled: true, to_address: "notices@pgi.test", cc_address: "todd@boreal.test, andrew@boreal.test" } });
     const mail = vi.fn(async (_m: any) => undefined);
     expect(await runWeeklyTick(db as any, mail, fri10)).toBe(true);
-    expect(mail.mock.calls.map((c) => c[0].to)).toEqual(["notices@pgi.test", "todd@boreal.test", "andrew@boreal.test"]);
+    // BI_SERVER_REGISTER_WEEKLY_v4 - one email to PGI America, with Todd and Andrew copied on it.
+    expect(mail).toHaveBeenCalledTimes(1);
+    expect(mail.mock.calls[0]![0].to).toBe("notices@pgi.test");
+    expect(mail.mock.calls[0]![0].cc).toEqual(["todd@boreal.test", "andrew@boreal.test"]);
+    expect(mail.mock.calls[0]![0].customArgs).toEqual({ bi_register: "1" });
     const m = mail.mock.calls[0]![0];
     expect(m.text).toContain(REGISTRATION_TEXT);
     expect(m.text).toContain("Prairie Bank - Fargo, ND, US - prairie.test - Sam Lee, SVP - clicked a link");
@@ -58,5 +62,28 @@ describe("weekly registration email to PGI America", () => {
   });
   it("starts the CSV with the registration statement", () => {
     expect(registerCsv(ROWS).split("\r\n")[0]).toContain("section 5.1");
+  });
+});
+
+import { deliveryFor } from "../weekly";
+describe("BI_SERVER_REGISTER_WEEKLY_v4 - sender and delivery", () => {
+  it("sends from the first boreal.financial copy address, as one email", async () => {
+    const db = fakeDb({ settings: { enabled: true, to_address: "craig@pgicover.test", cc_address: "todd.w@boreal.financial, andrew.p@boreal.financial" } });
+    const mail = vi.fn(async (_m: any) => undefined);
+    expect(await runWeeklyTick(db as any, mail, new Date("2026-12-25T16:00:00Z"))).toBe(true);
+    expect(mail).toHaveBeenCalledTimes(1);
+    expect(mail.mock.calls[0]![0]).toMatchObject({ to: "craig@pgicover.test", fromEmail: "todd.w@boreal.financial", cc: ["todd.w@boreal.financial", "andrew.p@boreal.financial"] });
+  });
+  it("reports each address's delivery, a bounce winning over delivered", async () => {
+    const db = { query: vi.fn(async () => ({ rows: [
+      { email: "craig@pgicover.test", event_type: "dropped", created_at: "2026-12-18T15:16:00Z", detail: JSON.stringify({ reason: "Bounced Address" }) },
+      { email: "todd.w@boreal.financial", event_type: "delivered", created_at: "2026-12-18T15:16:00Z", detail: "{}" },
+    ] })) };
+    const [d] = await deliveryFor(db as any, [{ sent_at: "2026-12-18T15:15:48Z", to_address: "craig@pgicover.test", cc_address: "todd.w@boreal.financial, andrew.p@boreal.financial" }]);
+    expect(d).toEqual([
+      { email: "craig@pgicover.test", status: "dropped", at: "2026-12-18T15:16:00Z", reason: "Bounced Address" },
+      { email: "todd.w@boreal.financial", status: "delivered", at: "2026-12-18T15:16:00Z", reason: null },
+      { email: "andrew.p@boreal.financial", status: "no report", at: null, reason: null },
+    ]);
   });
 });
