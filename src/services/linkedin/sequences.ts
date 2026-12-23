@@ -248,9 +248,8 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
         AND (e.source IS DISTINCT FROM 'crm' OR coalesce(e.step, 0) > 0 OR ${TITLE_FIT_SQL})
      ) q WHERE q.seq_pos <= 300
       ORDER BY (q.assigned_to IS NULL), q.rank, q.created_at`, [seqs.map((s) => s.id), me.id]);
-  const due = rows.map((r) => ({ r, n: byId.get(r.sequence_id)!.g.nodes[r.node_id] }))
-    .filter(({ n }) => n && isAction(n.kind))
-    .sort((a, b) => order(a.n!.kind) - order(b.n!.kind));
+  const due = takeTurns(rows.map((r) => ({ r, n: byId.get(r.sequence_id)!.g.nodes[r.node_id] }))
+    .filter(({ n }) => n && isAction(n.kind)));
   const items: any[] = [];
   let invites = 0;
   // BI_SERVER_LI_CONNECTIONS_v1 - each sequence's own invitations a day (per person), e.g. 10 from the search, 10 from the CRM.
@@ -276,6 +275,24 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
     });
   }
   return { ...base, items };
+}
+// BI_SERVER_LI_SEQ_TAKE_TURNS_v1 (Dec 23 4 pm check) - steps of one kind now take turns between the sequences. Sorted by
+// kind alone, the oldest sequence's people always came first, so "PGI CRM - no email" used every visit (44 of them) and
+// "PGI lenders and banks" got nothing all day: no visits, so nobody reached its invitation step either.
+export function takeTurns<T extends { r: { sequence_id: string }; n?: { kind: string } | null }>(items: T[]): T[] {
+  const byKind = new Map<number, Map<string, T[]>>();
+  for (const it of items) {
+    const k = order(it.n!.kind);
+    const seqs = byKind.get(k) ?? new Map<string, T[]>();
+    const list = seqs.get(it.r.sequence_id) ?? [];
+    list.push(it); seqs.set(it.r.sequence_id, list); byKind.set(k, seqs);
+  }
+  const out: T[] = [];
+  for (const k of [...byKind.keys()].sort((a, b) => a - b)) {
+    const lists = [...byKind.get(k)!.values()];
+    for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]!);
+  }
+  return out;
 }
 // BI_SERVER_LI_INVITES_FIRST_v1 - invitations come before visits, or the day's visits use the whole allowance and no
 // invitation ever goes (Dec 21: 40 visits, 0 invitations, 57 people waiting).
