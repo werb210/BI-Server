@@ -425,6 +425,21 @@ fieldStaffRouter.patch("/field-reps/:id", async (req: Request, res: Response) =>
   res.json({ ok: true, rep: r.rows[0] });
 });
 
+// BI_SERVER_REP_DELETE_v1 (Todd 2026-12-23) - a switched-off rep (the "Test" rep) can be removed. A rep still switched on,
+// or one whose contacts or records point at it, is refused: switch it off instead.
+fieldStaffRouter.delete("/field-reps/:id", async (req: Request, res: Response) => {
+  const rep = (await db().query(`SELECT id, active FROM bi_field_reps WHERE id::text = $1`, [String(req.params.id)])).rows[0] as { id: string; active: boolean } | undefined;
+  if (!rep) return res.status(404).json({ ok: false, error: "not_found" });
+  if (rep.active) return res.status(409).json({ ok: false, error: "still_active", message: "Switch the rep off first." });
+  try {
+    await db().query(`DELETE FROM bi_field_reps WHERE id = $1::uuid AND active = false`, [rep.id]);
+  } catch (err: any) {
+    if (err?.code === "23503") return res.status(409).json({ ok: false, error: "in_use", message: "This rep has contacts or records, so it is kept. It stays switched off." });
+    throw err;
+  }
+  res.json({ ok: true, deleted: true });
+});
+
 // BI_SERVER_REP_CODE_LOGIN_v1 - staff add a contact (or just a firm) to a rep's list for them; nothing is emailed.
 fieldStaffRouter.post("/field-reps/:id/contacts", async (req: Request, res: Response) => {
   const rep = (await db().query(`SELECT ${REP_COLS} FROM bi_field_reps WHERE id::text = $1`, [String(req.params.id)])).rows[0] as Rep | undefined;

@@ -3,6 +3,7 @@ import { pool as sharedPool } from "../db"; // BI_SERVER_ONE_POOL_v718 - one poo
 import { env } from "../platform/env";
 
 import { badRequest, ok } from "../utils/apiResponse";
+import { requireStaffUser } from "../middleware/requireStaffUser";
 
 const router = Router();
 const pool = sharedPool /* BI_SERVER_ONE_POOL_v718 */;
@@ -10,6 +11,17 @@ const pool = sharedPool /* BI_SERVER_ONE_POOL_v718 */;
 /* =========================
    BI REPORT SUMMARY
 ========================= */
+// BI_SERVER_MARKETING_REPORTS_v1 - LinkedIn, email campaigns, outreach funnel and lender engagement for the Reports cards.
+router.get("/reports/marketing", requireStaffUser, async (req, res) => {
+  try {
+    const { marketingReport, windowDays } = await import("../services/reports/marketingReport");
+    return res.json({ ok: true, ...(await marketingReport(pool as any, windowDays(req.query.days))) });
+  } catch (err) {
+    console.error("[bi-reports] marketing report failed", err instanceof Error ? err.message : String(err));
+    return res.status(500).json({ ok: false, error: "report_failed" });
+  }
+});
+
 router.get("/reports/summary", async (_req, res) => {
   // Total applications
   const totalApps = await pool.query(`

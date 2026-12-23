@@ -132,6 +132,26 @@ router.get("/admin/referrers", async (_req, res) => {
   }
 });
 
+// BI_SERVER_REFERRER_DELETE_v1 (Todd 2026-12-23) - admins remove a sign-up that never went anywhere (an unnamed referrer
+// awaiting a profile). A referrer with referrals, applications or commissions is refused and kept.
+router.delete("/admin/referrers/:id", async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ status: "error", error: "REFERRER_NOT_FOUND" });
+  try {
+    const used = await pool.query(
+      `SELECT (SELECT count(*) FROM bi_referrals WHERE referrer_id = $1::uuid)::int
+            + (SELECT count(*) FROM bi_applications WHERE referrer_id = $1::uuid)::int AS n`, [id]);
+    if (Number(used.rows[0]?.n ?? 0) > 0) return res.status(409).json({ status: "error", error: "REFERRER_IN_USE", message: "This referrer has referrals or applications, so it is kept." });
+    const r = await pool.query(`DELETE FROM bi_referrers WHERE id = $1::uuid`, [id]);
+    if (!r.rowCount) return res.status(404).json({ status: "error", error: "REFERRER_NOT_FOUND" });
+    return ok(res, { deleted: true });
+  } catch (err: any) {
+    if (err?.code === "23503") return res.status(409).json({ status: "error", error: "REFERRER_IN_USE", message: "This referrer has records, so it is kept." });
+    logger.error({ err }, "delete referrer failed");
+    return res.status(500).json({ status: "error", error: "DELETE_FAILED" });
+  }
+});
+
 // BI_SERVER_BLOCK_BI_ADMIN_REFERRER_DETAIL_v1
 // Staff portal drills into a referrer to see the four related sets the
 // detail panel expects: the referrer row itself, the referrals they
