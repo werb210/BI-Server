@@ -15,6 +15,30 @@ import { logHiddenError } from "../platform/safeError";
 const router = Router();
 router.use(requireBfServiceToken);
 
+// BI_SERVER_AUTOMATION_EVENTS_v1 - the PGI steps of BI-silo workflows (run by BF-Server's workflow engine).
+router.get("/automation/options", async (_req: Request, res: Response) => {
+  try {
+    const { automationOptions } = await import("../services/automationActions");
+    return res.json({ ok: true, ...(await automationOptions(pool as any)) });
+  } catch (err) {
+    logHiddenError(_req, err, "automation_options");
+    return res.status(500).json({ ok: false, error: "options_failed" });
+  }
+});
+router.post("/automation/action", async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as Record<string, any>;
+  const { runAutomationAction, defaultActionDeps, ActionError } = await import("../services/automationActions");
+  try {
+    const result = await runAutomationAction(pool as any, defaultActionDeps, String(b.action ?? ""), b.subject, b.params && typeof b.params === "object" ? b.params : {},
+      { workflowId: typeof b.workflowId === "string" ? b.workflowId : null });
+    return res.json({ ok: true, result });
+  } catch (err) {
+    if (err instanceof ActionError) return res.status(err.status).json({ ok: false, error: err.message });
+    logHiddenError(req, err, "automation_action");
+    return res.status(500).json({ ok: false, error: "action_failed" });
+  }
+});
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

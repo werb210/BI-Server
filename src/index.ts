@@ -30,6 +30,7 @@ import { startEngagementWorker } from "./workers/engagementWorker"; // BI_SERVER
 import { startBiSendWorker } from "./services/biMarketingSendRunner";
 import { startAbandonedApplicationNudge } from "./workers/abandonedApplicationNudge"; // BI_SERVER_ABANDONED_NUDGE_v1
 import { startApplicantStageNotices } from "./workers/applicantStageNotices"; // BI_SERVER_APPLICANT_STAGE_NOTICES_v1
+import { startAutomationOutbox } from "./workers/automationOutbox"; // BI_SERVER_AUTOMATION_EVENTS_v1
 import { startMailboxHealthRollup } from "./workers/mailboxHealthRollup";
 import { startSendgridSuppressionSync } from "./workers/sendgridSuppressionSync"; // BI_SERVER_SENDGRID_SUPPRESSION_SYNC_v721
 import { logSendgridWebhookSigningStatus } from "./routes/biSendgridWebhookRoutes";
@@ -75,6 +76,7 @@ const server = app.listen(port, "0.0.0.0", () => {
     ["sendgridSuppressionSync", startSendgridSuppressionSync],
     ["abandonedApplicationNudge", startAbandonedApplicationNudge], // BI_SERVER_ABANDONED_NUDGE_v1
     ["applicantStageNotices", startApplicantStageNotices], // BI_SERVER_APPLICANT_STAGE_NOTICES_v1
+    ["automationOutbox", startAutomationOutbox], // BI_SERVER_AUTOMATION_EVENTS_v1
     ["biSendWorker", () => startBiSendWorker(pool)],
     ["brmUnsubscribeMove", () => startBrmUnsubscribeMove(pool)], // BI_SERVER_MOVE_BRM_UNSUBSCRIBES_v1 - runs once
     ["cleanTitleNames", () => startCleanTitleNames(pool)], // BI_SERVER_PERSON_NAMES_v1 - runs once
