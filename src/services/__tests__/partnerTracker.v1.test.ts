@@ -9,7 +9,8 @@ describe("partner stage", () => {
   it("goes signed -> trained -> first referral -> active, and quiet after 60 days without one", () => {
     expect(partnerStage({}, now)).toBe("signed");
     expect(partnerStage({ trained_at: daysAgo(3) }, now)).toBe("trained");
-    expect(partnerStage({ first_referral_at: daysAgo(2) }, now)).toBe("active");
+    expect(partnerStage({ first_referral_at: daysAgo(2), last_referral_at: daysAgo(2) }, now)).toBe("active");
+    expect(partnerStage({ first_referral_at: daysAgo(2) }, now)).toBe("first_referral");
     expect(partnerStage({ first_referral_at: daysAgo(90), last_referral_at: daysAgo(61) }, now)).toBe("quiet");
   });
 });
