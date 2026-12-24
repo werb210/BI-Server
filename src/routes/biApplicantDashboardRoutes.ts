@@ -104,6 +104,49 @@ router.get("/applications/:id/sign-requests", ...staff, async (req, res) => {
   const r = await pool.query(`SELECT id::text, title, url, status, created_by, created_at, opened_at, signed_at FROM bi_applicant_sign_requests WHERE application_id = $1::uuid ORDER BY created_at DESC`, [req.params.id]);
   return res.json({ ok: true, items: r.rows });
 });
+// BI_SERVER_POLICY_DOCS_v1 - staff add the policy papers; the applicant sees and downloads them in the app.
+router.post("/applications/:id/policy-documents", ...staff, publicDocUploadFiles, async (req: any, res) => {
+  const appId = String(req.params.id);
+  if (!UUID.test(appId)) return res.status(404).json({ ok: false, error: "not_found" });
+  const found = await pool.query(`SELECT 1 FROM bi_applications WHERE id = $1::uuid`, [appId]);
+  if (!found.rows.length) return res.status(404).json({ ok: false, error: "not_found" });
+  const files = (req.files as Express.Multer.File[]) ?? [];
+  if (!files.length) return res.status(400).json({ ok: false, error: "no_files" });
+  const store = getStorage();
+  const ids: string[] = [];
+  for (const f of files) {
+    const sniff = sniffFileType(f.buffer, f.originalname);
+    if (!sniff.ok) return res.status(400).json({ ok: false, error: sniff.reason });
+    let put;
+    try { put = await store.put({ buffer: f.buffer, filename: f.originalname, contentType: f.mimetype, pathPrefix: `applications/${appId}/policy` }); }
+    catch (err) { return res.status(502).json({ ok: false, error: "storage_failed", requestId: logHiddenError(req as any, err, "storage_failed") }); }
+    const r = await pool.query(
+      `INSERT INTO bi_documents (application_id, doc_type, doc_slot, original_filename, storage_key, blob_name, blob_url, sha256_hash, mime_type, bytes, uploaded_by_actor, review_status)
+       VALUES ($1, 'other', 'policy', $2, $3, $3, $4, $5, $6, $7, 'staff', 'accepted') RETURNING id::text`,
+      [appId, f.originalname, put.blobName, put.url, put.hash, f.mimetype, put.sizeBytes]);
+    ids.push(r.rows[0].id);
+  }
+  void import("../services/push/biPushSender").then((m) => m.notifyBiApplicant({ applicationId: appId, kind: "APPLICATION_UPDATE", title: "Your policy documents are ready", body: "Open the Boreal Risk Management app to view them.", dedupeKey: "policy_docs" }))
+    .catch((err) => logHiddenError(req as any, err, "policy_docs_push_failed"));
+  return res.json({ ok: true, ids });
+});
+
+router.get("/applicants/me/policy-documents/:docId", authApplicant, async (req: ApplicantReq, res: Response) => {
+  const docId = String(req.params.docId);
+  if (!UUID.test(docId)) return res.status(404).json({ ok: false, error: "not_found" });
+  const apps = await myApplications(pool as any, String(req.applicantPhone));
+  const r = await pool.query(
+    `SELECT original_filename, blob_name, mime_type FROM bi_documents
+      WHERE id = $1::uuid AND doc_slot = 'policy' AND purged_at IS NULL AND application_id = ANY($2::uuid[])`, [docId, apps.map((a) => a.id)]);
+  const row = r.rows[0];
+  if (!row?.blob_name) return res.status(404).json({ ok: false, error: "not_found" });
+  const got = await getStorage().get(row.blob_name);
+  if (!got) return res.status(404).json({ ok: false, error: "file_missing" });
+  res.setHeader("Content-Type", row.mime_type || got.contentType || "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename="${String(row.original_filename || "policy.pdf").replace(/[\r\n"\\]/g, "_")}"`);
+  return res.end(got.buffer);
+});
+
 router.post("/applications/:id/sign-requests", ...staff, async (req: any, res) => {
   const appId = String(req.params.id);
   if (!UUID.test(appId)) return res.status(404).json({ ok: false, error: "not_found" });
