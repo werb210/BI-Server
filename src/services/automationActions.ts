@@ -45,7 +45,7 @@ async function reach(db: Db, s: Subject): Promise<{ email: string | null; phone:
 
 export async function automationOptions(db: Db): Promise<{ emailSequences: string[]; linkedinSequences: string[] }> {
   const e = await db.query(`SELECT name FROM bi_sequences WHERE deleted_at IS NULL AND status IN ('active', 'paused', 'draft') ORDER BY name LIMIT 200`);
-  const l = await db.query(`SELECT name FROM bi_li_sequences WHERE status <> 'archived' ORDER BY name LIMIT 200`).catch(() => ({ rows: [] as any[] }));
+  const l = await db.query(`SELECT name FROM bi_li_sequences WHERE status <> 'archived' ORDER BY name LIMIT 200`);
   return { emailSequences: e.rows.map((r) => String(r.name)), linkedinSequences: l.rows.map((r: any) => String(r.name)) };
 }
 
