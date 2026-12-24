@@ -34,7 +34,8 @@ const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4,
 /** The date an out-of-office says the person is back, or null. `now` decides the year for dates written without one. */
 export function returnDate(text: string, now: Date): Date | null {
   const t = text.replace(/\s+/g, " ");
-  const cue = /(back|return(ing)?|returns|in the office|out of (the )?office|away|until|through|thru|till)\b/i;
+  // BI_SERVER_OOO_DATES_v1 - "the bank ... will re-open on Monday, December 28th" is a return date too.
+  const cue = /(back|return(ing)?|returns|re-?open(s|ing)?|in the office|out of (the )?office|away|until|through|thru|till)\b/i;
   if (!cue.test(t)) return null;
   const pick = (y: number | null, m: number, d: number): Date | null => {
     if (m < 0 || m > 11 || d < 1 || d > 31) return null;
@@ -44,7 +45,22 @@ export function returnDate(text: string, now: Date): Date | null {
     if (y == null && dt.getTime() < now.getTime() - 3 * 86_400_000) dt = new Date(Date.UTC(year + 1, m, d, 15, 0, 0));
     return dt;
   };
-  const after = t.match(/(?:back|return(?:ing)?|returns|until|through|thru|till|in the office)[^.]{0,40}?/i);
+  // BI_SERVER_OOO_DATES_v1 - a range ("out Dec 24-Jan 4 2026", "December 21st through the 25th") gives its END date; an end
+  // earlier in the year than the start (Dec 24-Jan 4) is in the next year, even when they typed this year.
+  const M = "(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\\.?";
+  const range = t.match(new RegExp(`\\b${M}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|to|through|thru)\\s*(?:the\\s+)?(?:${M}\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?`, "i"));
+  if (range) {
+    const mon = (x: string) => MONTHS[x.toLowerCase().slice(0, x.toLowerCase().startsWith("sept") ? 4 : 3)];
+    const m1 = mon(range[1]), d1 = Number(range[2]);
+    const m2 = range[3] ? mon(range[3]) : m1, d2 = Number(range[4]);
+    const year = range[5] ? Number(range[5]) : null;
+    const end = pick(year, m2, d2);
+    if (end) {
+      if (m2 * 100 + d2 < m1 * 100 + d1) end.setUTCFullYear(end.getUTCFullYear() + (year == null && end.getTime() > now.getTime() ? 0 : 1));
+      return end;
+    }
+  }
+  const after = t.match(/(?:back|return(?:ing)?|returns|re-?open(?:s|ing)?|until|through|thru|till|in the office)[^.]{0,40}?/i);
   const scope = after ? t.slice(after.index ?? 0) : t;
   const named = scope.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/i);
   if (named) return pick(named[3] ? Number(named[3]) : null, MONTHS[named[1].toLowerCase().slice(0, named[1].toLowerCase().startsWith("sept") ? 4 : 3)], Number(named[2]));
