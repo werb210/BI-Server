@@ -73,7 +73,7 @@ function fakeDb(o: { perSeq?: any[]; enrollSeq?: any; staff?: any; seqs?: any[];
   return { calls, query: async (sql: string, params: unknown[] = []) => {
     calls.push({ sql, params });
     if (sql.includes("FROM bi_li_staff WHERE user_id")) return { rows: o.staff ? [o.staff] : [] };
-    if (sql.includes("WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY sequence_id")) return { rows: o.perSeq ?? [] };
+    if (sql.includes("WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina') GROUP BY sequence_id")) return { rows: o.perSeq ?? [] };
     if (sql.includes("SELECT graph, steps, invite_step, connected_only FROM bi_li_sequences")) return { rows: o.enrollSeq ? [o.enrollSeq] : [] };
     if (sql.includes("INSERT INTO bi_li_enrollments")) return { rows: [], rowCount: 7 };
     if (sql.includes("FROM bi_li_sequences WHERE status = 'active'")) return { rows: o.seqs ?? [] };
