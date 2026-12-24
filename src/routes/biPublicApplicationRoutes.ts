@@ -305,6 +305,9 @@ router.post("/applications/score", publicApplicationLimiter, async (req, res) =>
       `UPDATE bi_applications SET referrer_code = $1 WHERE id = $2 AND (referrer_code IS NULL OR referrer_code = '')`,
       [rawRef, id]
     ).catch((err) => { logger.warn({ err, appId: id }, "referrer_code persist failed"); });
+    // BI_SERVER_OFFICER_REF_LINKS_v1 - a loan officer's own link tags the officer and their lender.
+    await import("../services/officerRefLinks").then((m) => m.attributeOfficerRef(pool as any, id, rawRef))
+      .catch((err) => { logger.warn({ err, appId: id }, "officer ref attribution failed"); });
   }
 
   // BI_SERVER_BLOCK_v360_REFERRER_ATTRIBUTION_v1 — back-link the referral.
@@ -980,6 +983,8 @@ router.post("/applications/quick-apply", publicApplicationLimiter, async (req, r
   if (rawRef) {
     await pool.query(`UPDATE bi_applications SET referrer_code = $1 WHERE id = $2`, [rawRef, id])
       .catch((err) => { logger.warn({ err, appId: id }, "quick-apply referrer_code persist failed"); });
+    await import("../services/officerRefLinks").then((m) => m.attributeOfficerRef(pool as any, id, rawRef)) // BI_SERVER_OFFICER_REF_LINKS_v1
+      .catch((err) => { logger.warn({ err, appId: id }, "quick-apply officer ref attribution failed"); });
     await pool.query(
       `WITH r AS (SELECT id, referrer_id FROM bi_referrals WHERE (short_code = LOWER($1) OR id::text = $1) AND application_id IS NULL LIMIT 1),
             u AS (UPDATE bi_applications SET referrer_id = (SELECT referrer_id FROM r), referral_id = (SELECT id FROM r) WHERE id = $2 AND EXISTS (SELECT 1 FROM r))

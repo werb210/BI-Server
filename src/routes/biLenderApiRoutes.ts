@@ -652,6 +652,15 @@ router.post("/lender/api-keys/request-live", authLender, lenderRateLimit, /* BI_
   return res.json({ ok: true, requested: true });
 });
 
+// BI_SERVER_OFFICER_REF_LINKS_v1 - the signed-in loan officer's referral link (made on first ask).
+router.get("/lender/referral-link", authLender, async (req: any, res) => {
+  if (!req.lenderUserId) return res.status(400).json({ error: "officer_sign_in_required" });
+  const { officerRefLink } = await import("../services/officerRefLinks");
+  const link = await officerRefLink(pool as any, String(req.lenderUserId));
+  if (!link) return res.status(404).json({ error: "officer_not_found" });
+  res.json(link);
+});
+
 router.get("/lender/applications/mine", authLender, async (req: any, res) => {
   // BI_SERVER_BLOCK_v258_APPLICATION_SCHEMA_FIX_v1
   // bi_applications has no company_name column; it's normalized into
