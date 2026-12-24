@@ -9,7 +9,7 @@ export type ReadKind = "profile" | "search" | "relations";
 export const LIMITS: Record<ReadKind, { warm: number; normal: number }> = {
   profile: { warm: 40, normal: 120 },
   search: { warm: 100, normal: 400 },
-  relations: { warm: 0, normal: 3 },
+  relations: { warm: 4, normal: 10 }, // BI_SERVER_LI_ACCEPTANCES_v1 - own connections, newest first: enough to see acceptances every 2 hours
 };
 export const WARM_DAYS = 14;
 

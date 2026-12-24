@@ -8,12 +8,12 @@ describe("LinkedIn daily read allowance", () => {
     const old = { query: vi.fn(async () => ({ rows: [{ warm_from: new Date(Date.now() - 20 * 86_400_000) }] })) };
     expect(await limitFor(warm as any, "a", "profile")).toBe(LIMITS.profile.warm);
     expect(await limitFor(old as any, "a", "profile")).toBe(LIMITS.profile.normal);
-    expect(await limitFor(warm as any, "a", "relations")).toBe(0);
+    expect(await limitFor(warm as any, "a", "relations")).toBe(4);
   });
 
-  it("grants nothing when the limit is zero and never asks the database to count", async () => {
+  it("grants nothing when nothing is asked for and never asks the database to count", async () => {
     const db = { query: vi.fn(async (sql: string) => (sql.includes("warm_from") ? { rows: [{ warm_from: new Date() }] } : { rows: [] })) };
-    expect(await takeReads(db as any, "a", "relations", 1)).toBe(0);
+    expect(await takeReads(db as any, "a", "relations", 0)).toBe(0);
     expect(db.query).toHaveBeenCalledTimes(1);
   });
 

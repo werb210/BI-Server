@@ -74,7 +74,9 @@ export async function listSequences(db: Db) {
             count(e.id) FILTER (WHERE e.status = 'done')::int AS finished,
             count(e.id) FILTER (WHERE e.source = 'sales_navigator')::int AS from_search,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'invite' AND a.outcome = 'sent') AS invites_sent,
-            (SELECT count(DISTINCT a.contact_id)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'accept') AS accepted,
+            -- BI_SERVER_LI_ACCEPTANCES_v1 - accepted: an acceptance recorded, or invited by this sequence and now a connection.
+            (SELECT count(DISTINCT a.contact_id)::int FROM bi_li_actions a JOIN bi_contacts c ON c.id = a.contact_id
+              WHERE a.sequence_id = s.id AND (a.kind = 'accept' OR (a.kind = 'invite' AND a.outcome = 'sent' AND c.linkedin_status = 'connected'))) AS accepted,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind IN ('message','inmail','email') AND a.outcome = 'sent') AS messages_sent,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.outcome = 'sent' AND a.done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina')) AS today
        FROM bi_li_sequences s

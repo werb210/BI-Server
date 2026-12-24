@@ -46,6 +46,18 @@ export async function upsertConnection(db: Db, userId: string, r: any): Promise<
     if (same.length === 1) cid = same[0].id;
   }
   if (cid) {
+    // BI_SERVER_LI_ACCEPTANCES_v1 - someone we invited from a sequence who is now a connection: that is an acceptance.
+    // Unipile's relation.new webhook misses most of them, so the Accepted column read 2 when far more had accepted.
+    const invited = (await db.query(
+      `SELECT e.id::text FROM bi_li_enrollments e JOIN bi_contacts c ON c.id = e.contact_id
+        WHERE e.contact_id = $1::uuid AND e.status = 'active' AND coalesce(c.linkedin_status, '') <> 'connected'
+          AND EXISTS (SELECT 1 FROM bi_li_actions a WHERE a.enrollment_id = e.id AND a.kind = 'invite' AND a.outcome = 'sent')
+          AND NOT EXISTS (SELECT 1 FROM bi_li_actions a WHERE a.enrollment_id = e.id AND a.kind = 'accept')
+        ORDER BY e.created_at DESC LIMIT 1`, [cid])).rows[0];
+    if (invited) {
+      const { markAccepted } = await import("./sequences");
+      await markAccepted(db as any, invited.id, { id: userId, name: null });
+    }
     await db.query(
       `UPDATE bi_contacts SET linkedin_provider_id = coalesce(linkedin_provider_id, nullif($2, '')), linkedin_url = coalesce(linkedin_url, $3),
               linkedin_status = CASE WHEN linkedin_status IS NULL OR linkedin_status IN ('not_connected', 'invited') THEN 'connected' ELSE linkedin_status END,
@@ -117,6 +129,25 @@ export async function findMissingProfiles(db: Db, accountId: string, limit = 25,
   return found;
 }
 
+/** BI_SERVER_LI_ACCEPTANCES_v1 - every 2 hours on weekdays, the newest page of each linked account's connections (LinkedIn
+ *  lists newest first), so acceptances show the same day instead of waiting for the full daily sync. One read a check. */
+const RECENT_EVERY_MS = 2 * 3_600_000;
+const lastRecent = new Map<string, number>();
+export async function recentAcceptancesTick(db: Db, now = new Date()): Promise<number> {
+  const t = new Date(now.getTime() - 6 * 3_600_000);
+  if (t.getUTCDay() === 0 || t.getUTCDay() === 6 || t.getUTCHours() < 8 || t.getUTCHours() >= 19) return 0;
+  const accounts = (await db.query(`SELECT user_id, account_id FROM bi_li_unipile_accounts WHERE enabled AND disconnected_at IS NULL`)).rows;
+  let seen = 0;
+  for (const a of accounts) {
+    if (now.getTime() - (lastRecent.get(a.account_id) ?? 0) < RECENT_EVERY_MS) continue;
+    lastRecent.set(a.account_id, now.getTime());
+    if ((await takeReads(db, a.account_id, "relations", 1)) < 1) continue;
+    const page = await listRelations(a.account_id, null, 100);
+    for (const r of page.items) { if (await upsertConnection(db, a.user_id, r)) seen++; }
+  }
+  return seen;
+}
+
 let running = false;
 /** Once a day per linked account (the autopilot calls this every tick; it returns at once when there is nothing due). */
 export async function crmSyncTick(db: Db): Promise<void> {
@@ -127,6 +158,7 @@ export async function crmSyncTick(db: Db): Promise<void> {
       `SELECT user_id, account_id, relations_cursor AS cursor FROM bi_li_unipile_accounts
         WHERE enabled AND disconnected_at IS NULL AND (relations_cursor IS NOT NULL OR relations_synced_at IS NULL OR relations_synced_at < now() - interval '1 day')
         ORDER BY relations_synced_at NULLS FIRST LIMIT 1`)).rows[0];
+    await recentAcceptancesTick(db).catch((err) => logger.warn({ err: (err as Error)?.message }, "linkedin.recent_acceptances_failed"));
     if (due) {
       const r = await syncAccountConnections(db, due);
       logger.info({ user: due.user_id, ...r }, "linkedin.crm_sync.connections");
