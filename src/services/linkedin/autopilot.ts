@@ -124,6 +124,20 @@ export const INVITE_LIMIT = /(weekly|invitation)[^.]{0,30}limit|limit[_ ]?(excee
 const invitePause = new Map<string, number>();
 export function _resetInvitePause() { invitePause.clear(); }
 export const ALREADY_INVITED = /already[_ ]?invited|cannot[_ ]?resend|invitation[^.]*pending|pending[_ ]invitation/i;
+export const PRODUCT_NOT_ENABLED = /product required for this action is not enabled|not enabled for this account/i;
+/** Invite (or message) again using the person's classic LinkedIn id, found from their public profile link. */
+async function retryWithClassicId(db: Db, s: { account_id: string }, it: { kind: string; contact_id: string; text?: string | null }): Promise<boolean> {
+  if (it.kind !== "invite") return false;
+  const c = (await db.query(`SELECT linkedin_provider_id, linkedin_url FROM bi_contacts WHERE id = $1::uuid`, [it.contact_id])).rows[0];
+  const pub = publicIdFromUrl(c?.linkedin_url);
+  if (!pub) return false;
+  await needRead(db, s.account_id, "profile");
+  const p = await getProfile(s.account_id, pub);
+  if (!p?.id || p.id === c?.linkedin_provider_id) return false;
+  await db.query(`UPDATE bi_contacts SET linkedin_provider_id = $2, updated_at = now() WHERE id = $1::uuid`, [it.contact_id, p.id]);
+  await sendInvitation(s.account_id, p.id, it.text || null);
+  return true;
+}
 export const ALREADY_CONNECTED = /already[_ ]?connected|first[_ -]?degree|already a connection/i;
 
 // BI_SERVER_LI_SPREAD_v1 (2026-12-22) - one LinkedIn action at a time, spread over the working day (Dec 22: 14 invitations
@@ -199,6 +213,24 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
         continue;
       }
       if (it.kind === "invite" && err instanceof UnipileError && ALREADY_INVITED.test(msg)) { await markStep(db, it.enrollment_id, "sent", me, null).catch(() => undefined); out.failed--; continue; }
+      // BI_SERVER_LI_PRODUCT_NOT_ENABLED_v1 (Dec 24 log) - "The LinkedIn product required for this action is not enabled for
+      // this account" came back for one person every pass; as a 403 it stopped the whole sender, so nothing else was sent
+      // all day. The saved id is most likely a Sales Navigator one. Look the person up again by their public profile and
+      // try once more; if that fails too, skip only this person and carry on with everyone else.
+      if (err instanceof UnipileError && PRODUCT_NOT_ENABLED.test(msg)) {
+        out.failed--;
+        const retried = await retryWithClassicId(db, s, it).catch(() => false);
+        if (retried) {
+          await markStep(db, it.enrollment_id, "sent", me, null);
+          await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: it.kind, detail: { step: it.kind, sequence: it.sequence, retried: "classic_id" } });
+          out.done++;
+          continue;
+        }
+        logger.warn({ step: it.kind, contact: it.contact_id, err: msg.slice(0, 200) }, "linkedin.autopilot.product_not_enabled_skipped");
+        await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);
+        await markStep(db, it.enrollment_id, "skipped", me, null).catch(() => undefined);
+        continue;
+      }
       logger.warn({ step: it.kind, contact: it.contact_id, err: msg }, "linkedin.autopilot.step_failed");
       await logEvent(db, { contactId: it.contact_id, enrollmentId: it.enrollment_id, userId: s.user_id, kind: "failed", detail: { step: it.kind, why: msg.slice(0, 300) } }).catch(() => undefined);
       // LinkedIn said no for good (profile gone): take them off this step; a passing error retries.
