@@ -9,6 +9,8 @@ import { advance, cleanGraph, defaultGraph, graphFromSteps, isAction, nextOf, no
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
 export type Me = { id: string | null; name: string | null };
+// BI_SERVER_LI_LOCAL_DAY_v1 (Dec 23) - "today" for LinkedIn counts and limits is the Regina day (the sending window's
+// zone), not the UTC day: at 6 pm Edmonton every figure on the page dropped to 0.
 export const SESSION_WINDOW: SendWindow = { startHour: 9, endHour: 16, weekdaysOnly: true };
 // BI_SERVER_LI_HIGHER_LIMITS_v1 (Todd 2026-12-22) - his mature account runs 50 invitations and 100 actions a day; new
 // staff still start at 20 and 40, and each person's own numbers are set on their row in bi_li_staff.
@@ -74,7 +76,7 @@ export async function listSequences(db: Db) {
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'invite' AND a.outcome = 'sent') AS invites_sent,
             (SELECT count(DISTINCT a.contact_id)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind = 'accept') AS accepted,
             (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.kind IN ('message','inmail','email') AND a.outcome = 'sent') AS messages_sent,
-            (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.outcome = 'sent' AND a.done_at >= date_trunc('day', now())) AS today
+            (SELECT count(*)::int FROM bi_li_actions a WHERE a.sequence_id = s.id AND a.outcome = 'sent' AND a.done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina')) AS today
        FROM bi_li_sequences s
        LEFT JOIN bi_li_enrollments e ON e.sequence_id = s.id
       WHERE s.status <> 'archived'
@@ -157,8 +159,8 @@ export async function saveMyProfile(db: Db, me: Me, b: { name?: unknown; invites
 
 export async function myCounts(db: Db, me: Me) {
   const r = (await db.query(
-    `SELECT count(*) FILTER (WHERE done_at >= date_trunc('day', now()))::int AS today,
-            count(*) FILTER (WHERE kind = 'invite' AND done_at >= date_trunc('day', now()))::int AS invites_today,
+    `SELECT count(*) FILTER (WHERE done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina'))::int AS today,
+            count(*) FILTER (WHERE kind = 'invite' AND done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina'))::int AS invites_today,
             count(*) FILTER (WHERE kind = 'invite' AND done_at > now() - interval '7 days')::int AS invites_week
        FROM bi_li_actions WHERE outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at > now() - interval '7 days'`, [me.id])).rows[0] ?? {};
   return { today: Number(r.today ?? 0), invitesToday: Number(r.invites_today ?? 0), invitesWeek: Number(r.invites_week ?? 0) };
@@ -170,7 +172,7 @@ export async function todaySummary(db: Db, me: Me) {
   const prof = await myProfile(db, me);
   const c = await myCounts(db, me);
   const kinds: Record<string, number> = {};
-  for (const r of (await db.query(`SELECT kind, count(*)::int AS n FROM bi_li_actions WHERE outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY kind`, [me.id])).rows) kinds[String(r.kind)] = Number(r.n);
+  for (const r of (await db.query(`SELECT kind, count(*)::int AS n FROM bi_li_actions WHERE outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina') GROUP BY kind`, [me.id])).rows) kinds[String(r.kind)] = Number(r.n);
   const waiting = (await db.query(
     `SELECT count(*)::int AS n FROM bi_li_enrollments e JOIN bi_li_sequences s ON s.id = e.sequence_id AND s.status = 'active'
       WHERE e.status = 'active' AND e.assigned_to IS NOT DISTINCT FROM $1 AND (e.node_id = 'invite' OR (s.graph->'nodes'->e.node_id->>'next') = 'invite')`, [me.id])).rows[0];
@@ -254,7 +256,7 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
   let invites = 0;
   // BI_SERVER_LI_CONNECTIONS_v1 - each sequence's own invitations a day (per person), e.g. 10 from the search, 10 from the CRM.
   const perSeq = new Map<string, number>();
-  for (const x of (await db.query(`SELECT sequence_id::text AS s, count(*)::int AS n FROM bi_li_actions WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= date_trunc('day', now()) GROUP BY sequence_id`, [me.id])).rows) perSeq.set(x.s, Number(x.n));
+  for (const x of (await db.query(`SELECT sequence_id::text AS s, count(*)::int AS n FROM bi_li_actions WHERE kind = 'invite' AND outcome = 'sent' AND done_by IS NOT DISTINCT FROM $1 AND done_at >= (date_trunc('day', now() AT TIME ZONE 'America/Regina') AT TIME ZONE 'America/Regina') GROUP BY sequence_id`, [me.id])).rows) perSeq.set(x.s, Number(x.n));
   for (const { r, n } of due) {
     if (items.length >= take) break;
     if (n!.kind === "invite" && invites >= inviteRoom) continue;
