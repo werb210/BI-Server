@@ -63,10 +63,10 @@ BEGIN
   IF NEW.application_id IS NULL THEN RETURN NEW; END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO bi_automation_outbox (trigger, subject_type, subject_id, extra)
-    VALUES ('bi.document.uploaded', 'application', NEW.application_id, jsonb_build_object('document_type', coalesce(NEW.document_type, NEW.doc_type)));
+    VALUES ('bi.document.uploaded', 'application', NEW.application_id, jsonb_build_object('document_type', coalesce(NEW.document_type::text, NEW.doc_type::text)));
   ELSIF NEW.review_status = 'rejected' AND OLD.review_status IS DISTINCT FROM 'rejected' THEN
     INSERT INTO bi_automation_outbox (trigger, subject_type, subject_id, extra)
-    VALUES ('bi.document.rejected', 'application', NEW.application_id, jsonb_build_object('document_type', coalesce(NEW.document_type, NEW.doc_type), 'reason', NEW.rejection_reason));
+    VALUES ('bi.document.rejected', 'application', NEW.application_id, jsonb_build_object('document_type', coalesce(NEW.document_type::text, NEW.doc_type::text), 'reason', NEW.rejection_reason));
   END IF;
   RETURN NEW;
 END;
