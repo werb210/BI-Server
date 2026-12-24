@@ -23,3 +23,15 @@ describe("BI_SERVER_AUTO_REPLY_RULES_v1", () => {
     expect(resumeAt(new Date("2027-01-01T15:00:00Z")).toISOString()).toBe("2027-01-04T15:00:00.000Z");
   });
 });
+
+// BI_SERVER_OOO_DATES_v1
+describe("out-of-office ranges and re-opening", () => {
+  const now = new Date("2026-12-24T19:30:00Z");
+  it("takes the end of a range, in the next year when it wraps", () => {
+    expect(returnDate("I will be out of the office Dec 24-Jan 4 2026 I will be checking emails", now)?.toISOString().slice(0, 10)).toBe("2027-01-04");
+    expect(returnDate("I will be out the office the week of December 21st through the 25th.", now)?.toISOString().slice(0, 10)).toBe("2026-12-25");
+  });
+  it("reads a bank re-opening date", () => {
+    expect(returnDate("The Bank is currently closed, and will re-open on Monday, December 28th.", now)?.toISOString().slice(0, 10)).toBe("2026-12-28");
+  });
+});
