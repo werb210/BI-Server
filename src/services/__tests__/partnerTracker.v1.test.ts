@@ -9,7 +9,7 @@ describe("partner stage", () => {
   it("goes signed -> trained -> first referral -> active, and quiet after 60 days without one", () => {
     expect(partnerStage({}, now)).toBe("signed");
     expect(partnerStage({ trained_at: daysAgo(3) }, now)).toBe("trained");
-    expect(partnerStage({ first_referral_at: daysAgo(2), last_referral_at: daysAgo(2) }, now)).toBe("active");
+    expect(partnerStage({ first_referral_at: daysAgo(20), last_referral_at: daysAgo(2), referrals_total: 3 }, now)).toBe("active");
     expect(partnerStage({ first_referral_at: daysAgo(2) }, now)).toBe("first_referral");
     expect(partnerStage({ first_referral_at: daysAgo(90), last_referral_at: daysAgo(61) }, now)).toBe("quiet");
   });
@@ -20,7 +20,7 @@ describe("tracker", () => {
     const db = { query: vi.fn(async (sql: string) => {
       if (sql.includes("FROM bi_lenders l")) return { rows: [
         { id: "1", company_name: "A Bank", signed_at: daysAgo(10), trained_at: null, first_referral_at: null, last_referral_at: null },
-        { id: "2", company_name: "B Bank", signed_at: daysAgo(40), trained_at: daysAgo(30), first_referral_at: daysAgo(5), last_referral_at: daysAgo(5) },
+        { id: "2", company_name: "B Bank", signed_at: daysAgo(40), trained_at: daysAgo(30), first_referral_at: daysAgo(25), last_referral_at: daysAgo(5), referrals_total: 2 },
       ] };
       if (sql.includes("FROM bi_engagement")) return { rows: [{ stage: "replied", n: 4 }, { stage: "follow_up", n: 1 }, { stage: "demo", n: 2 }] };
       return { rows: [] };

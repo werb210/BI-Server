@@ -8,9 +8,13 @@ export type PartnerStage = (typeof PARTNER_STAGES)[number];
 export const ACTIVE_DAYS = 60;
 const DAY = 86_400_000;
 
-export function partnerStage(r: { trained_at?: Date | string | null; first_referral_at?: Date | string | null; last_referral_at?: Date | string | null }, now: Date): PartnerStage {
-  if (r.last_referral_at) return now.getTime() - new Date(r.last_referral_at).getTime() <= ACTIVE_DAYS * DAY ? "active" : "quiet";
-  if (r.first_referral_at) return "first_referral";
+/** One recent referral = first referral; two or more with one in the last 60 days = active; none in 60 days = quiet. */
+export function partnerStage(r: { trained_at?: Date | string | null; first_referral_at?: Date | string | null; last_referral_at?: Date | string | null; referrals_total?: number | null }, now: Date): PartnerStage {
+  const last = r.last_referral_at ?? r.first_referral_at;
+  if (last) {
+    if (now.getTime() - new Date(last).getTime() > ACTIVE_DAYS * DAY) return "quiet";
+    return Number(r.referrals_total ?? 1) >= 2 ? "active" : "first_referral";
+  }
   return r.trained_at ? "trained" : "signed";
 }
 
