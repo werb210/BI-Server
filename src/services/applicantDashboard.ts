@@ -75,7 +75,7 @@ export async function applicantDashboard(db: Db, phone: string, publicId?: strin
   const chosen = (publicId ? apps.find((a) => a.public_id === publicId) : null) ?? apps[0];
   if (!chosen) return { application: null, applications: [] };
 
-  const [appRow, docs, policy, signs] = await Promise.all([
+  const [appRow, docs, policy, signs, policyDocs] = await Promise.all([
     db.query(
       `SELECT a.id::text, a.public_id, a.stage::text AS stage, a.status, a.updated_at, a.country,
               COALESCE(NULLIF(a.business_name, ''), NULLIF(a.company_name, ''), a.data->>'businessName') AS business_name,
@@ -97,6 +97,10 @@ export async function applicantDashboard(db: Db, phone: string, publicId?: strin
       `SELECT id::text, title, status, created_at, signed_at
          FROM bi_applicant_sign_requests WHERE application_id = $1::uuid AND status <> 'cancelled'
         ORDER BY created_at DESC`, [chosen.id]),
+    // BI_SERVER_POLICY_DOCS_v1 - the policy papers staff upload once the policy is issued.
+    db.query(
+      `SELECT id::text, original_filename, created_at FROM bi_documents
+        WHERE application_id = $1::uuid AND doc_slot = 'policy' AND purged_at IS NULL ORDER BY created_at DESC`, [chosen.id]),
   ]);
   const a = appRow.rows[0];
   const p = policy.rows[0];
@@ -120,6 +124,7 @@ export async function applicantDashboard(db: Db, phone: string, publicId?: strin
       policyNumber: p?.policy_id ?? a.policy_id ?? null, status: p?.status ?? "active",
       startDate: day(p?.effective_date ?? a.policy_start_date ?? a.policy_bound_at), renewalDate: day(p?.expiry_date),
       annualPremium: premium,
+      documents: (policyDocs.rows ?? []).map((d: any) => ({ id: d.id, filename: d.original_filename ?? "Policy document", uploadedAt: iso(d.created_at) })),
     } : null,
     toSign: signs.rows.map((s) => ({ id: s.id, title: s.title, status: s.signed_at ? "signed" : s.status, createdAt: iso(s.created_at), signedAt: iso(s.signed_at) })),
     profile: {
