@@ -232,6 +232,18 @@ router.delete("/admin/lenders/:id/purge", async (req, res) => {
 });
 
 // BI_SERVER_BLOCK_v412_LENDER_SMS_NORMALIZE_AND_PURGE_v1 — re-send the lender invite SMS.
+// BI_SERVER_PARTNER_TRACKER_v1 - lender partners from first reply to active seller, and the "trained" tick.
+router.get("/admin/lenders/partner-tracker", async (_req, res) => {
+  const { partnerTracker } = await import("../services/partnerTracker");
+  return ok(res, await partnerTracker(pool as any));
+});
+router.post("/admin/lenders/:id/trained", async (req, res) => {
+  const trained = (req.body as any)?.trained !== false;
+  const who = String((req.user as any)?.name ?? (req.user as any)?.staffUserId ?? "staff").slice(0, 120);
+  const r = await pool.query(`UPDATE bi_lenders SET trained_at = CASE WHEN $2 THEN coalesce(trained_at, now()) ELSE NULL END, trained_by = CASE WHEN $2 THEN $3 ELSE NULL END WHERE id = $1::uuid`, [req.params.id, trained, who]);
+  if (!r.rowCount) return res.status(404).json({ error: { code: "lender_not_found" } });
+  return ok(res, { trained });
+});
 router.post("/admin/lenders/:id/resend-invite", async (req, res) => {
   const id = req.params.id;
   const lr = await pool.query<{ company_name: string; contact_full_name: string | null; contact_phone_e164: string | null }>(
