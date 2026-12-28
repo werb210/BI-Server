@@ -105,6 +105,26 @@ router.get("/applications/:id/sign-requests", ...staff, async (req, res) => {
   return res.json({ ok: true, items: r.rows });
 });
 // BI_SERVER_POLICY_DOCS_v1 - staff add the policy papers; the applicant sees and downloads them in the app.
+// BI_SERVER_MAYA_BI_v1 - "Things to double-check from calls" on a PGI application (staff only).
+router.get("/applications/:id/conversation-checks", ...staff, async (req: any, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(String(req.params.id))) return res.status(404).json({ ok: false, error: "not_found" });
+  try {
+    const { listConversationChecks } = await import("../services/mayaBi");
+    res.json({ ok: true, data: await listConversationChecks(pool as any, String(req.params.id)) });
+  } catch (err) { logHiddenError(req, err, "conversation_checks.list"); res.status(500).json({ ok: false }); }
+});
+router.post("/applications/:id/conversation-checks/:checkId/reviewed", ...staff, async (req: any, res) => {
+  const done = req.body?.reviewed !== false;
+  const who = String(req.user?.name ?? req.user?.email ?? "") || null;
+  try {
+    const r = await pool.query(
+      `UPDATE bi_conversation_checks SET reviewed_at = CASE WHEN $3 THEN now() END, reviewed_by = CASE WHEN $3 THEN $4 END
+        WHERE id::text = $1 AND application_id::text = $2 RETURNING id`, [String(req.params.checkId), String(req.params.id), done, who]);
+    if (!r.rows.length) return res.status(404).json({ ok: false, error: "not_found" });
+    res.json({ ok: true });
+  } catch (err) { logHiddenError(req, err, "conversation_checks.reviewed"); res.status(500).json({ ok: false }); }
+});
+
 router.post("/applications/:id/policy-documents", ...staff, publicDocUploadFiles, async (req: any, res) => {
   const appId = String(req.params.id);
   if (!UUID.test(appId)) return res.status(404).json({ ok: false, error: "not_found" });

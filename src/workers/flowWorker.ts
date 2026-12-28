@@ -103,6 +103,8 @@ export async function stopRepliedMembers(db: Db, deps: FlowDeps, now: Date): Pro
         // BF_SERVER_REPLY_STOP_UNSUBSCRIBE_v1 - a reply asking to stop unsubscribes them from Boreal Risk Management email
         // (this brand only; Keystone and Boreal Financial keep their own lists).
         if (kind === "unsubscribe") await unsubscribeByReply(db, rep.from, row.contact_id);
+        // BI_SERVER_MAYA_BI_v1 - "wrong person, try Jane" adds Jane (named with an email address) as a contact, as an auto-reply does.
+        if (kind === "wrong_person") await addReferrals(db, rep).catch((err: unknown) => { logger.warn({ err: (err as Error)?.message }, "flow.worker.wrong_person_referrals_failed"); return 0; });
         await db.query(
           `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
            VALUES (gen_random_uuid(), $1, NULL, 'Email flow', 'note', 'replied', $2, $3::jsonb)`,
@@ -416,6 +418,11 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
       link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)), // BI_SERVER_PGI_REGISTER_v1 - {{intake_link}}: the partner intake, made out to this person
     };
+    // BI_SERVER_MAYA_BI_v1 - {{opening_line}}: a researched first line for this person (blank when there is nothing real to say).
+    if (/{{\s*opening_line\s*}}/i.test(String(content.body))) {
+      const { openingLine } = await import("../services/mayaBi");
+      (merge as Record<string, string>).opening_line = await openingLine(db as any, String(row.contact_id));
+    }
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
     const html = withFooter(mergeFields(String(content.body), merge), fromName);
     try {

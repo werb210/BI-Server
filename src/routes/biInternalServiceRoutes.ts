@@ -16,6 +16,26 @@ const router = Router();
 router.use(requireBfServiceToken);
 
 // BI_SERVER_AUTOMATION_EVENTS_v1 - the PGI steps of BI-silo workflows (run by BF-Server's workflow engine).
+// BI_SERVER_MAYA_BI_v1 - BF-Server's call checker and Monday briefing.
+router.get("/conversation-facts", async (req: Request, res: Response) => {
+  try {
+    const { conversationFacts } = await import("../services/mayaBi");
+    res.json({ ok: true, data: await conversationFacts(pool as any, { phone: String(req.query.phone ?? ""), email: String(req.query.email ?? "") }) });
+  } catch (err) { logHiddenError(req as any, err, "internal.conversation_facts"); res.status(500).json({ ok: false }); }
+});
+router.post("/conversation-checks", async (req: Request, res: Response) => {
+  try {
+    const { saveConversationCheck } = await import("../services/mayaBi");
+    res.json({ ok: true, saved: await saveConversationCheck(pool as any, req.body ?? {}) });
+  } catch (err) { logHiddenError(req as any, err, "internal.conversation_checks"); res.status(500).json({ ok: false }); }
+});
+router.get("/weekly-summary", async (req: Request, res: Response) => {
+  try {
+    const { weeklySummary } = await import("../services/mayaBi");
+    res.json({ ok: true, data: await weeklySummary(pool as any) });
+  } catch (err) { logHiddenError(req as any, err, "internal.weekly_summary"); res.status(500).json({ ok: false }); }
+});
+
 router.get("/automation/options", async (_req: Request, res: Response) => {
   try {
     const { automationOptions } = await import("../services/automationActions");
