@@ -2,7 +2,7 @@
 import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publicIdFromUrl, sendMessage, setUnipileFetch, verifySignature } from "../unipile";
-import { engaged, handleWebhook } from "../autopilot";
+import { engaged, handleWebhook, phoneInText } from "../autopilot";
 
 const sign = (body: string, secret: string, t: number) => `t=${t},v0=${crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
 
@@ -132,5 +132,18 @@ describe("BI_SERVER_UNIPILE_LOOKUP_v1 - finding a contact with no LinkedIn link"
     const task = vi.fn(async () => ({ ok: true }));
     expect(await handleWebhook(db as any, task, { event: "message.new", account_id: "acc_1", payload: { sender_id: "ACoK", text: "Call me" } })).toBe("replied");
     expect(task).toHaveBeenCalledWith("andrew", "Reply on LinkedIn: Keith Chesler (Hyperion Bank)", expect.stringContaining("Call me"));
+  });
+
+  // BI_SERVER_LI_REPLY_PHONE_v1
+  it("finds a phone number in a reply and saves it when the contact has none", async () => {
+    expect(phoneInText("Feel free to call me at 484-447-2530")).toBe("+14844472530");
+    expect(phoneInText("(403) 555 0199 anytime")).toBe("+14035550199");
+    expect(phoneInText("we lend up to 5,000,000")).toBeNull();
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/WHERE linkedin_provider_id = \$1/, [{ id: "c-keith" }]],
+    ]);
+    await handleWebhook(db as any, null, { event: "message.new", account_id: "acc_1", payload: { sender_id: "ACoK", text: "Feel free to call me at 484-447-2530" } });
+    expect(db.calls.some((c: any) => /UPDATE bi_contacts SET phone_e164/.test(c.sql) && c.params[1] === "+14844472530")).toBe(true);
   });
 });

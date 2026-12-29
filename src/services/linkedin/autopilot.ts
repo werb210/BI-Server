@@ -297,6 +297,13 @@ async function contactByName(db: Db, name: string | null | undefined): Promise<s
   return r.rows[0]?.id ?? null;
 }
 
+/** BI_SERVER_LI_REPLY_PHONE_v1 (Todd 2026-12-29) - "Feel free to call me at 484-447-2530": the first North American
+ *  number in a reply, as +1XXXXXXXXXX, or null. */
+export function phoneInText(text: string): string | null {
+  const m = String(text ?? "").match(/(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})\b/);
+  return m ? `+1${m[1]}${m[2]}${m[3]}` : null;
+}
+
 async function contactByProvider(db: Db, providerId: string | null | undefined): Promise<string | null> {
   if (!providerId) return null;
   return (await db.query(`SELECT id::text FROM bi_contacts WHERE linkedin_provider_id = $1 LIMIT 1`, [providerId])).rows[0]?.id ?? null;
@@ -334,6 +341,9 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "replied", externalId: String(p.id ?? p.message_id ?? "") || null, detail: { chat_id: p.chat_id, text } });
     await recordReply(db as any, { contactId: cid, at: new Date(p.timestamp ?? Date.now()), subject: "LinkedIn message", body: text, mailbox: "linkedin" }).catch(() => null);
     await db.query(`UPDATE bi_li_enrollments SET replied_at = coalesce(replied_at, now()) WHERE contact_id = $1::uuid AND status = 'active'`, [cid]);
+    // BI_SERVER_LI_REPLY_PHONE_v1 - a number they give us goes on the contact when it has none.
+    const phone = phoneInText(text);
+    if (phone) await db.query(`UPDATE bi_contacts SET phone_e164 = $2 WHERE id = $1::uuid AND (phone_e164 IS NULL OR phone_e164 = '')`, [cid, phone]);
     await engaged(db, task, { contactId: cid, how: "replied", text, fallbackOwner: sender.user_id });
     return "replied";
   }
