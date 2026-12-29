@@ -120,4 +120,17 @@ describe("BI_SERVER_UNIPILE_LOOKUP_v1 - finding a contact with no LinkedIn link"
     expect(await handleWebhook(db as any, null, { event: "relation.new", account_id: "acc_1", payload: { id: "ACoK", display_name: "Tzvi Shimon (Keith) Chesler" } })).toBe("accepted");
     expect(db.calls.some((c: any) => /INSERT INTO bi_contacts/.test(c.sql))).toBe(false);
   });
+
+  // BI_SERVER_LI_REPLY_TASK_v1
+  it("a reply after the sequence already stopped (they read it first) still makes a task", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/WHERE linkedin_provider_id = \$1/, [{ id: "c-keith" }]],
+      [/SELECT full_name, organization_name FROM bi_contacts/, [{ full_name: "Keith Chesler", organization_name: "Hyperion Bank" }]],
+      [/SELECT assigned_to FROM bi_li_enrollments/, [{ assigned_to: "andrew" }]],
+    ]);
+    const task = vi.fn(async () => ({ ok: true }));
+    expect(await handleWebhook(db as any, task, { event: "message.new", account_id: "acc_1", payload: { sender_id: "ACoK", text: "Call me" } })).toBe("replied");
+    expect(task).toHaveBeenCalledWith("andrew", "Reply on LinkedIn: Keith Chesler (Hyperion Bank)", expect.stringContaining("Call me"));
+  });
 });

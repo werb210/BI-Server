@@ -242,7 +242,7 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
 }
 
 /** Engagement: stop both channels, note it, and give the owner a task. Safe to call more than once. */
-export async function engaged(db: Db, task: TaskFn | null, input: { contactId: string; how: "read" | "replied" | "booked" | "clicked"; at?: Date; text?: string | null }) {
+export async function engaged(db: Db, task: TaskFn | null, input: { contactId: string; how: "read" | "replied" | "booked" | "clicked"; at?: Date; text?: string | null; fallbackOwner?: string | null }) {
   const at = input.at ?? new Date();
   const en = await db.query(
     `UPDATE bi_li_enrollments SET status = 'engaged', engaged_at = coalesce(engaged_at, $2), engaged_how = coalesce(engaged_how, $3), updated_at = now()
@@ -252,7 +252,21 @@ export async function engaged(db: Db, task: TaskFn | null, input: { contactId: s
       WHERE contact_id = $1::uuid AND status IN ('active', 'done')`, [input.contactId]);
   const label = { read: "read our LinkedIn message", replied: "replied on LinkedIn", booked: "booked a meeting", clicked: "clicked a link" }[input.how];
   const c = (await db.query(`SELECT full_name, organization_name FROM bi_contacts WHERE id = $1::uuid`, [input.contactId])).rows[0] ?? {};
-  if (!en.rows.length) return { stopped: 0 };
+  if (!en.rows.length) {
+    // BI_SERVER_LI_REPLY_TASK_v1 (Todd 2026-12-29) - a reply always needs a person. After a read has already stopped
+    // the sequence there is no active enrollment, so a later reply made no task. Task the sequence's owner, else the
+    // staff member whose LinkedIn received it.
+    if (input.how !== "replied" || !task) return { stopped: 0 };
+    const prev = (await db.query(
+      `SELECT assigned_to FROM bi_li_enrollments WHERE contact_id = $1::uuid AND assigned_to IS NOT NULL ORDER BY updated_at DESC LIMIT 1`, [input.contactId])).rows[0];
+    const who = prev?.assigned_to ?? input.fallbackOwner ?? null;
+    if (who) {
+      await task(who, `Reply on LinkedIn: ${c.full_name ?? "contact"}${c.organization_name ? ` (${c.organization_name})` : ""}`,
+        `${c.full_name ?? "They"} replied on LinkedIn${input.text ? `:\n\n"${String(input.text).slice(0, 800)}"` : "."}\n\nReply to them yourself.`)
+        .catch((err: unknown) => logger.warn({ err: (err as Error)?.message }, "linkedin.autopilot.task_failed"));
+    }
+    return { stopped: 0 };
+  }
   await db.query(
     `INSERT INTO bi_contact_activity (id, contact_id, actor_id, actor_name, event_type, outcome, body, meta)
      VALUES (gen_random_uuid(), $1::uuid, NULL, 'LinkedIn', 'note', 'engaged', $2, $3::jsonb)`,
@@ -320,7 +334,7 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "replied", externalId: String(p.id ?? p.message_id ?? "") || null, detail: { chat_id: p.chat_id, text } });
     await recordReply(db as any, { contactId: cid, at: new Date(p.timestamp ?? Date.now()), subject: "LinkedIn message", body: text, mailbox: "linkedin" }).catch(() => null);
     await db.query(`UPDATE bi_li_enrollments SET replied_at = coalesce(replied_at, now()) WHERE contact_id = $1::uuid AND status = 'active'`, [cid]);
-    await engaged(db, task, { contactId: cid, how: "replied", text });
+    await engaged(db, task, { contactId: cid, how: "replied", text, fallbackOwner: sender.user_id });
     return "replied";
   }
   if (type === "relation.new") {
