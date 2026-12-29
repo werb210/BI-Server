@@ -90,4 +90,34 @@ describe("BI_SERVER_UNIPILE_LOOKUP_v1 - finding a contact with no LinkedIn link"
     expect(sameperson({ id: "a", display_name: "Jane Doe", headline: "Realtor at Sunrise Homes" }, c)).toBe(false);
     expect(sameperson({ id: "a", display_name: "Janet Smith", headline: "Northview Bank" }, c)).toBe(false);
   });
+
+  // BI_SERVER_LI_INBOUND_MATCH_v1
+  it("a Sales Navigator reply is matched by its chat when the sender id is unknown", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/WHERE linkedin_provider_id = \$1/, []],
+      [/detail->>'chat_id' = \$1/, [{ id: "c-keith" }]],
+    ]);
+    const out = await handleWebhook(db as any, null, { event: "message.new", account_id: "acc_1", payload: { sender_id: "SN-1", chat_id: "SALES_NAV_1", text: "Feel free to call me" } });
+    expect(out).toBe("replied");
+    expect(db.calls.some((c: any) => /INSERT INTO bi_li_events/.test(c.sql) && c.params[0] === "c-keith" && c.params[3] === "replied")).toBe(true);
+  });
+  it("a reply from someone not in the CRM is kept and becomes a task", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+    ]);
+    const task = vi.fn(async () => ({ ok: true }));
+    const out = await handleWebhook(db as any, task, { event: "message.new", account_id: "acc_1", payload: { sender_id: "SN-9", chat_id: "x", text: "hello", sender: { attendee_name: "New Person" } } });
+    expect(out).toBe("unmatched_saved");
+    expect(db.calls.some((c: any) => /INSERT INTO bi_li_events/.test(c.sql) && c.params[3] === "replied_unmatched")).toBe(true);
+    expect(task).toHaveBeenCalledWith("todd", "LinkedIn reply from New Person", expect.stringContaining("hello"));
+  });
+  it("accepting an invite reuses the contact of the same name", async () => {
+    const db = fakeDb([
+      [/FROM bi_li_unipile_accounts WHERE account_id/, [{ user_id: "todd", own_provider_id: "ACoME" }]],
+      [/lower\(full_name\) = lower\(\$1\)/, [{ id: "c-keith" }]],
+    ]);
+    expect(await handleWebhook(db as any, null, { event: "relation.new", account_id: "acc_1", payload: { id: "ACoK", display_name: "Tzvi Shimon (Keith) Chesler" } })).toBe("accepted");
+    expect(db.calls.some((c: any) => /INSERT INTO bi_contacts/.test(c.sql))).toBe(false);
+  });
 });

@@ -266,6 +266,23 @@ export async function engaged(db: Db, task: TaskFn | null, input: { contactId: s
   return { stopped: en.rows.length };
 }
 
+/** BI_SERVER_LI_INBOUND_MATCH_v1 (Todd 2026-12-29) - a Sales Navigator reply carries a Sales Navigator sender id, not
+ *  the classic one we store, so it matched nobody and was dropped (Keith Chesler, Dec 25). Fall back to the chat we
+ *  already logged for this person (invite, read), then to their exact name. */
+async function contactByChat(db: Db, chatId: string | null | undefined): Promise<string | null> {
+  if (!chatId) return null;
+  return (await db.query(
+    `SELECT contact_id::text AS id FROM bi_li_events WHERE detail->>'chat_id' = $1 AND contact_id IS NOT NULL ORDER BY at DESC LIMIT 1`, [chatId])).rows[0]?.id ?? null;
+}
+async function contactByName(db: Db, name: string | null | undefined): Promise<string | null> {
+  const n = String(name ?? "").trim();
+  if (n.length < 4) return null;
+  const r = await db.query(
+    `SELECT id::text AS id FROM bi_contacts WHERE lower(full_name) = lower($1)
+      ORDER BY (organization_name IS NOT NULL) DESC, created_at ASC LIMIT 2`, [n]);
+  return r.rows[0]?.id ?? null;
+}
+
 async function contactByProvider(db: Db, providerId: string | null | undefined): Promise<string | null> {
   if (!providerId) return null;
   return (await db.query(`SELECT id::text FROM bi_contacts WHERE linkedin_provider_id = $1 LIMIT 1`, [providerId])).rows[0]?.id ?? null;
@@ -291,9 +308,15 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
   if (type === "message.new") {
     const from = String(p.sender_id ?? p.sender?.id ?? p.sender?.attendee_provider_id ?? p.from?.id ?? "");
     if (p.is_sender === true || !from || from === own) return "own_message";
-    const cid = await contactByProvider(db, from);
-    if (!cid) return "no_contact";
     const text = String(p.text ?? p.message ?? "").slice(0, 2000);
+    const senderName = String(p.sender?.attendee_name ?? p.sender?.display_name ?? p.sender_name ?? p.attendee_name ?? "").trim();
+    const cid = (await contactByProvider(db, from)) ?? (await contactByChat(db, p.chat_id)) ?? (await contactByName(db, senderName));
+    if (!cid) {
+      // BI_SERVER_LI_INBOUND_MATCH_v1 - never drop a reply: keep it and ask the sender's staff member to look.
+      await logEvent(db, { contactId: null, userId: sender.user_id, kind: "replied_unmatched", externalId: String(p.id ?? p.message_id ?? "") || null, detail: { chat_id: p.chat_id, text, sender_name: senderName || null } });
+      if (task && sender.user_id) await task(sender.user_id, `LinkedIn reply from ${senderName || "someone not in the CRM"}`, `${text.slice(0, 500)}\n\nThis person isn't matched to a CRM contact. Reply on LinkedIn and add them to the CRM.`).catch(() => null);
+      return "unmatched_saved";
+    }
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "replied", externalId: String(p.id ?? p.message_id ?? "") || null, detail: { chat_id: p.chat_id, text } });
     await recordReply(db as any, { contactId: cid, at: new Date(p.timestamp ?? Date.now()), subject: "LinkedIn message", body: text, mailbox: "linkedin" }).catch(() => null);
     await db.query(`UPDATE bi_li_enrollments SET replied_at = coalesce(replied_at, now()) WHERE contact_id = $1::uuid AND status = 'active'`, [cid]);
@@ -310,13 +333,20 @@ export async function handleWebhook(db: Db, task: TaskFn | null, ev: any): Promi
         : (await takeReads(db, accountId, "profile", 1).catch(() => 0)) > 0 ? await getProfile(accountId, uid).catch(() => ({ id: uid } as LiUser)) : ({ id: uid } as LiUser);
       const name = String(u.display_name ?? "").trim();
       if (!name) return "no_contact";
-      const parts = name.split(/\s+/);
-      const job = (u.work_experience ?? []).find((w) => !w.ended_on) ?? null;
-      const link = u.profile_url || (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null);
-      cid = (await db.query(
-        `INSERT INTO bi_contacts (full_name, first_name, last_name, title, organization_name, linkedin_url, linkedin_provider_id, linkedin_status, linkedin_status_at, tags, source_first, outreach_status, outreach_updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'connected', now(), ARRAY['linkedin_connection']::text[], 'linkedin_connection', 'cold', now()) RETURNING id::text`,
-        [name, parts[0] ?? null, parts.slice(1).join(" ") || null, job?.job_title ?? u.headline ?? null, job?.company?.name ?? null, link, uid])).rows[0]?.id ?? null;
+      // BI_SERVER_LI_INBOUND_MATCH_v1 - accepting our invite made a second contact when the ids didn't match: use the
+      // person we already have, and keep their LinkedIn id so the next event matches directly.
+      cid = await contactByName(db, name);
+      if (cid) {
+        await db.query(`UPDATE bi_contacts SET linkedin_provider_id = COALESCE(linkedin_provider_id, $2) WHERE id = $1::uuid`, [cid, uid]);
+      } else {
+        const parts = name.split(/\s+/);
+        const job = (u.work_experience ?? []).find((w) => !w.ended_on) ?? null;
+        const link = u.profile_url || (u.public_identifier ? `https://www.linkedin.com/in/${u.public_identifier}` : null);
+        cid = (await db.query(
+          `INSERT INTO bi_contacts (full_name, first_name, last_name, title, organization_name, linkedin_url, linkedin_provider_id, linkedin_status, linkedin_status_at, tags, source_first, outreach_status, outreach_updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'connected', now(), ARRAY['linkedin_connection']::text[], 'linkedin_connection', 'cold', now()) RETURNING id::text`,
+          [name, parts[0] ?? null, parts.slice(1).join(" ") || null, job?.job_title ?? u.headline ?? null, job?.company?.name ?? null, link, uid])).rows[0]?.id ?? null;
+      }
       if (!cid) return "no_contact";
     }
     await logEvent(db, { contactId: cid, userId: sender.user_id, kind: "accepted", externalId: `rel:${uid}:${accountId}` });
