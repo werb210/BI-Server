@@ -48,27 +48,36 @@ export function returnDate(text: string, now: Date): Date | null {
   // BI_SERVER_OOO_DATES_v1 - a range ("out Dec 24-Jan 4 2026", "December 21st through the 25th") gives its END date; an end
   // earlier in the year than the start (Dec 24-Jan 4) is in the next year, even when they typed this year.
   const M = "(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\\.?";
+  const mon = (x: string) => MONTHS[x.toLowerCase().slice(0, x.toLowerCase().startsWith("sept") ? 4 : 3)];
+  let best: Date | null = null;
+  const keep = (d: Date | null) => {
+    // BI_SERVER_OOO_LATEST_DATE_v1 (Todd 2026-12-29) - "through Wed Dec 30th, and will return Thu Dec 31st" or "until Jan 1st
+    // ... back Monday January 4th": the LATEST date in the reply is when they are back. Ignore dates far off (a signature's
+    // "since 1998", next year's conference).
+    if (!d || d.getTime() < now.getTime() - 3 * 86_400_000 || d.getTime() > now.getTime() + 180 * 86_400_000) return;
+    if (!best || d.getTime() > best.getTime()) best = d;
+  };
   const range = t.match(new RegExp(`\\b${M}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*(?:-|–|to|through|thru)\\s*(?:the\\s+)?(?:${M}\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?`, "i"));
   if (range) {
-    const mon = (x: string) => MONTHS[x.toLowerCase().slice(0, x.toLowerCase().startsWith("sept") ? 4 : 3)];
     const m1 = mon(range[1]), d1 = Number(range[2]);
     const m2 = range[3] ? mon(range[3]) : m1, d2 = Number(range[4]);
     const year = range[5] ? Number(range[5]) : null;
     const end = pick(year, m2, d2);
     if (end) {
       if (m2 * 100 + d2 < m1 * 100 + d1) end.setUTCFullYear(end.getUTCFullYear() + (year == null && end.getTime() > now.getTime() ? 0 : 1));
-      return end;
+      keep(end);
     }
   }
   const after = t.match(/(?:back|return(?:ing)?|returns|re-?open(?:s|ing)?|until|through|thru|till|in the office)[^.]{0,40}?/i);
   const scope = after ? t.slice(after.index ?? 0) : t;
-  const named = scope.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/i);
-  if (named) return pick(named[3] ? Number(named[3]) : null, MONTHS[named[1].toLowerCase().slice(0, named[1].toLowerCase().startsWith("sept") ? 4 : 3)], Number(named[2]));
-  const dayFirst = scope.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4}))?/i);
-  if (dayFirst) return pick(dayFirst[3] ? Number(dayFirst[3]) : null, MONTHS[dayFirst[2].toLowerCase().slice(0, 3)], Number(dayFirst[1]));
-  const numeric = scope.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
-  if (numeric) return pick(numeric[3] ? Number(numeric[3]) : null, Number(numeric[1]) - 1, Number(numeric[2]));
-  return null;
+  for (const named of scope.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/gi))
+    keep(pick(named[3] ? Number(named[3]) : null, mon(named[1]), Number(named[2])));
+  for (const dayFirst of scope.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4}))?/gi))
+    keep(pick(dayFirst[3] ? Number(dayFirst[3]) : null, mon(dayFirst[2]), Number(dayFirst[1])));
+  // 1/4/27, 1-4-27 and 01.04.2027 (month first, as North American replies write them); not phone numbers.
+  for (const numeric of scope.matchAll(/(?<![\d-])(\d{1,2})([\/.-])(\d{1,2})(?:\2(\d{2}|\d{4}))?(?![\d-])/g))
+    keep(pick(numeric[4] ? Number(numeric[4]) : null, Number(numeric[1]) - 1, Number(numeric[3])));
+  return best;
 }
 
 /** When a paused person's emails start again: the next weekday after they are back, 9 am Alberta (15:00 UTC in winter). */
