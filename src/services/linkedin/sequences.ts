@@ -269,7 +269,7 @@ export async function session(db: Db, opts: { now?: Date; me?: Me; myName?: stri
       if (!cl.rowCount) continue;
     }
     if (n!.kind === "invite") { invites++; perSeq.set(r.sequence_id, (perSeq.get(r.sequence_id) ?? 0) + 1); }
-    const fill = (t: string) => fillWording(String(t ?? "").replace(/\{\{(\w+)\}\}/g, "{$1}"), { first_name: r.first_name, name: r.name, company: searchableCompany(r.company, r.email), my_name: me.name });
+    const fill = (t: string) => fillWording(String(t ?? "").replace(/\{\{(\w+)\}\}/g, "{$1}"), { first_name: r.first_name, name: r.name, company: searchableCompany(r.company, r.email), my_name: me.name, contact_id: r.contact_id, my_id: me.id });
     const text = fill(n!.text ?? ""), subject = fill(n!.subject ?? "");
     items.push({
       enrollment_id: r.enrollment_id, contact_id: r.contact_id, sequence_id: r.sequence_id, sequence: r.sequence,

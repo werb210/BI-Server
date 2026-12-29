@@ -6,6 +6,7 @@ import { pool as defaultPool } from "../db";
 import { greetingName } from "../services/personName";
 import { logger } from "../platform/logger";
 import { isSendableAt } from "../services/sequenceSchedule";
+import { packUrl } from "../services/pgiPack/pack"; // BI_SERVER_PGI_PACK_v1
 import { biSendgridFrom, mergeFields, sendBiMarketingEmail, sendgridConfigured } from "../services/biSendgridService";
 import {
   FLOW_WINDOW, dailyNewCap, endsFirstRoundUnopened, flowJobId, htmlToText, isFlowKey, nextAfterSend, onClick, onOpen, parseFlowJobId, secondAddressStartAt, withFooter,
@@ -417,6 +418,7 @@ export async function sendDue(db: Db, deps: FlowDeps, now: Date): Promise<{ sent
       full_name: full, name: full, company: String(row.organization_name ?? "").trim() || "your firm",
       link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)), // BI_SERVER_PGI_REGISTER_v1 - {{intake_link}}: the partner intake, made out to this person
+      pack_link: packUrl(String(row.contact_id), null, "em"), // BI_SERVER_PGI_PACK_v1 - {{pack_link}}: their tracked PGI pack
     };
     // BI_SERVER_MAYA_BI_v1 - {{opening_line}}: a researched first line for this person (blank when there is nothing real to say).
     if (/{{\s*opening_line\s*}}/i.test(String(content.body))) {
@@ -577,6 +579,7 @@ export async function sendCatchUp(db: Db, deps: FlowDeps, now: Date): Promise<{ 
       company: String(row.organization_name ?? "").trim() || "your firm",
       link: withSignupToken(String(row.link_url ?? ""), String(row.contact_id)), booking_link: String(row.booking_url ?? ""), email: to,
       intake_link: intakeUrl(String(row.contact_id)),
+      pack_link: packUrl(String(row.contact_id), null, "em"), // BI_SERVER_PGI_PACK_v1
     };
     const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
     const html = withFooter(mergeFields(String(x1.body), merge), fromName);

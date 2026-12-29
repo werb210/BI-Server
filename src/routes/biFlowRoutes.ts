@@ -1,3 +1,4 @@
+import { packUrl } from "../services/pgiPack/pack"; // BI_SERVER_PGI_PACK_v1
 // BI_SERVER_EMAIL_FLOWS_v1 - staff API for email flows (Insurance > Marketing > Flows). Mounted at /api/v1/bi behind requireAuth.
 //   GET    /flows                       every flow with its numbers
 //   GET    /flows/presets               the ready-made flows that can be created
@@ -76,6 +77,7 @@ router.get("/flows/:id/emails/:key/for/:contactId", wrap(async (req, res) => {
     company: String(row.organization_name ?? "").trim() || "your firm",
     link: withSignupToken(String(row.link_url ?? ""), contactId), booking_link: String(row.booking_url ?? ""), email: String(row.email ?? ""),
     intake_link: intakeUrl(contactId),
+    pack_link: packUrl(contactId, null, "em"), // BI_SERVER_PGI_PACK_v1
   };
   const fromName = String(row.from_name ?? "").trim() || "Boreal Risk Management";
   res.json({ ok: true, data: { subject: mergeFields(String(content.subject), merge), html: withFooter(mergeFields(String(content.body ?? ""), merge), fromName), from_name: fromName, flow: row.name } });
