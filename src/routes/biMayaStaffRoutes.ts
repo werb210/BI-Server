@@ -12,6 +12,7 @@ import { env } from "../platform/env";
 import { logger } from "../platform/logger";
 import { runBiPipelineQuery } from "../services/biMayaPipelineQuery";
 import { findBiPerson } from "../services/biPersonSummary"; // BI_SERVER_PERSON_SUMMARY_v652
+import { findBi, describeBiApplication, moveBiStage, addBiNote, biStages } from "../services/mayaVoiceBi"; // BI_SERVER_MAYA_VOICE_v1
 // BI_SERVER_MAYA_F_PGI_READINESS_v1 — canonical PGI doc list + startup logic.
 import {
   BI_DOC_REQUIREMENTS,
@@ -249,6 +250,63 @@ router.post("/maya/staff/person-summary", async (req: Request, res: Response) =>
     await audit({ tool: "person.summary", args: {}, ok: false, summary: e?.message ?? "error", errorCode: "bi_person_summary_exception", source: svc.source });
     logger.error({ err: e }, "bi_maya_person_summary_failed");
     return res.status(500).json({ ok: false, error: "person_summary_failed" });
+  }
+});
+
+// BI_SERVER_MAYA_VOICE_v1 - staff Maya acting on the BI silo by voice. Service token only; BF-Server has
+// already shown the staff member the change and had their "yes" before move-stage is called.
+router.post("/maya/staff/find", async (req: Request, res: Response) => {
+  const svc = verifyMayaService(req);
+  if (!svc) return res.status(401).json({ ok: false, error: "service_jwt_required" });
+  try {
+    const result = await findBi(pool, req.body?.query);
+    if (!result.ok) return res.status(400).json(result);
+    await audit({ tool: "bi.find", args: { query_length: String(req.body?.query ?? "").length }, ok: true, summary: `hits=${result.hits.length}`, source: svc.source });
+    return res.json(result);
+  } catch (e: any) {
+    logger.error({ err: e }, "bi_maya_find_failed");
+    return res.status(500).json({ ok: false, error: "find_failed" });
+  }
+});
+
+router.post("/maya/staff/application-brief", async (req: Request, res: Response) => {
+  const svc = verifyMayaService(req);
+  if (!svc) return res.status(401).json({ ok: false, error: "service_jwt_required" });
+  try {
+    const app = await describeBiApplication(pool, req.body?.application_id);
+    if (!app) return res.status(404).json({ ok: false, error: "application_not_found" });
+    return res.json({ ok: true, application: app, stages: await biStages(pool) });
+  } catch (e: any) {
+    logger.error({ err: e }, "bi_maya_application_brief_failed");
+    return res.status(500).json({ ok: false, error: "application_brief_failed" });
+  }
+});
+
+router.post("/maya/staff/move-stage", async (req: Request, res: Response) => {
+  const svc = verifyMayaService(req);
+  if (!svc) return res.status(401).json({ ok: false, error: "service_jwt_required" });
+  try {
+    const result = await moveBiStage(pool, { applicationId: req.body?.application_id, stage: req.body?.stage, staffName: req.body?.staff_name });
+    await audit({ tool: "bi.move_stage", args: { application_id: req.body?.application_id ?? null, stage: req.body?.stage ?? null }, ok: result.ok, summary: result.ok ? `${result.from} -> ${result.to}` : String(result.error), errorCode: result.ok ? undefined : result.error, source: svc.source });
+    if (!result.ok) return res.status(result.error === "application_not_found" ? 404 : 400).json(result);
+    return res.json(result);
+  } catch (e: any) {
+    logger.error({ err: e }, "bi_maya_move_stage_failed");
+    return res.status(500).json({ ok: false, error: "move_stage_failed" });
+  }
+});
+
+router.post("/maya/staff/add-note", async (req: Request, res: Response) => {
+  const svc = verifyMayaService(req);
+  if (!svc) return res.status(401).json({ ok: false, error: "service_jwt_required" });
+  try {
+    const result = await addBiNote(pool, { applicationId: req.body?.application_id, body: req.body?.body });
+    await audit({ tool: "bi.add_note", args: { application_id: req.body?.application_id ?? null }, ok: result.ok, summary: result.ok ? "note added" : String(result.error), errorCode: result.ok ? undefined : result.error, source: svc.source });
+    if (!result.ok) return res.status(result.error === "application_not_found" ? 404 : 400).json(result);
+    return res.json(result);
+  } catch (e: any) {
+    logger.error({ err: e }, "bi_maya_add_note_failed");
+    return res.status(500).json({ ok: false, error: "add_note_failed" });
   }
 });
 
