@@ -39,6 +39,10 @@ pgiPackPublicRouter.get("/public/pack/file/:id", async (req, res) => {
     if (!f) return res.status(404).end();
     const buf: Buffer = Buffer.from(f.content);
     res.setHeader("Content-Type", f.content_type);
+    // helmet's defaults (same-origin resource policy, no framing) would stop boreal.insure showing the file.
+    res.removeHeader("X-Frame-Options");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors https://www.boreal.insure https://boreal.insure");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.setHeader("Content-Disposition", `inline; filename="${String(f.title).replace(/[^\w. -]+/g, "_").slice(0, 80)}"`);
