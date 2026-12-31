@@ -122,7 +122,11 @@ async function videoAttachment(db: Db, videoId: string | null | undefined) {
  *  (their other steps carry on) instead of marking the person skipped. */
 export const INVITE_LIMIT = /(weekly|invitation)[^.]{0,30}limit|limit[_ ]?(exceeded|reached)|too many (invitations|requests)/i;
 const invitePause = new Map<string, number>();
-export function _resetInvitePause() { invitePause.clear(); }
+export function _resetInvitePause() { invitePause.clear(); subscriptionPause = 0; }
+// BI_SERVER_LI_NO_SUBSCRIPTION_v1 (Dec 30 log) - with the Unipile plan lapsed, every pass retried the same message and
+// logged "You must have an active subscription" 71 times in six hours. One warning, then nobody tries for an hour.
+export const NO_SUBSCRIPTION = /active subscription/i;
+let subscriptionPause = 0;
 export const ALREADY_INVITED = /already[_ ]?invited|cannot[_ ]?resend|invitation[^.]*pending|pending[_ ]invitation/i;
 export const PRODUCT_NOT_ENABLED = /product required for this action is not enabled|not enabled for this account/i;
 /** Invite (or message) again using the person's classic LinkedIn id, found from their public profile link. */
@@ -170,6 +174,7 @@ export function _resetSpread() { nextAt.clear(); }
 export async function runSender(db: Db, s: { user_id: string; user_name: string | null; account_id: string }, opts: { now?: Date; take?: number; task?: TaskFn | null; maxDone?: number } = {}) {
   const me: Me = { id: s.user_id, name: s.user_name };
   const out = { done: 0, failed: 0, left_for_person: 0 };
+  if (subscriptionPause > Date.now()) return out; // BI_SERVER_LI_NO_SUBSCRIPTION_v1
   const ses = await session(db, { me, now: opts.now, take: opts.take ?? 5 });
   if (!ses.open) return out;
   const autoSeqs = new Set((await db.query(`SELECT id::text FROM bi_li_sequences WHERE autopilot`)).rows.map((r) => r.id));
@@ -204,6 +209,12 @@ export async function runSender(db: Db, s: { user_id: string; user_name: string 
       if (err instanceof ReadBudgetSpent) { out.failed--; break; } // today's LinkedIn reads are used: carry on tomorrow
       const msg = (err as Error)?.message ?? String(err);
       if (isDisconnect(err)) { await markDisconnected(db, opts.task ?? null, s, msg, opts.now ?? new Date()); break; } // BI_SERVER_LI_ACCOUNT_DISCONNECTED_v1
+      if (NO_SUBSCRIPTION.test(msg)) { // BI_SERVER_LI_NO_SUBSCRIPTION_v1 - the plan, not this person: stop for an hour
+        out.failed--;
+        if (subscriptionPause <= Date.now()) logger.warn({ err: msg.slice(0, 200) }, "linkedin.autopilot.unipile_subscription_inactive");
+        subscriptionPause = Date.now() + 3_600_000;
+        break;
+      }
       // BI_SERVER_LI_HAND_INVITES_v1 - invited or connected by hand already: keep them in the sequence (waiting for the
       // acceptance, or on to the after-acceptance message) instead of taking them out.
       if (it.kind === "invite" && err instanceof UnipileError && ALREADY_CONNECTED.test(msg)) { await markAccepted(db, it.enrollment_id, me).catch(() => undefined); out.failed--; continue; }
